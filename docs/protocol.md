@@ -1,6 +1,6 @@
-# Mesh protocol (draft v1)
+# Mesh protocol (v2)
 
-Status: frame format, deduplication and forwarding decisions are implemented and unit-tested on a PC (`core/`). The SX1276 radio driver (`radio/`) can send and receive raw LoRa packets and has been tested on hardware; the mesh logic is not yet connected to it. HELLO handling and encryption are not implemented yet.
+Status: frame format, deduplication, forwarding, duty-cycle limiting and AES-CCM encryption with replay protection are implemented and unit-tested on a PC (`core/`). The mesh node firmware runs on two boards (plain DATA verified on hardware; encrypted frames verified in host tests). HELLO and ACK are not implemented yet.
 
 Radio settings: 868.1 MHz, SF7, BW 125 kHz, CR 4/5, 8-symbol preamble, explicit header, hardware payload CRC, private sync word 0x12.
 
@@ -10,14 +10,14 @@ All multi-byte fields are little-endian.
 
 | Field | Size | Description |
 |---|---|---|
-| version | 1 byte | Protocol version (currently 1) |
-| type | 1 byte | 0x01 DATA, 0x02 ACK, 0x03 HELLO |
+| version | 1 byte | Protocol version (currently 2) |
+| type | 1 byte | 0x01 DATA, 0x02 ACK, 0x03 HELLO, 0x04 SECURE_DATA (since v2) |
 | src | 2 bytes | Original sender address |
 | dst | 2 bytes | Destination address; 0xFFFF = broadcast |
 | msg_id | 2 bytes | Message ID, unique per sender; used for deduplication |
 | ttl | 1 byte | Remaining hops |
 | len | 1 byte | Payload length in bytes |
-| payload | 0..243 bytes | Data (up to ~235 bytes once encryption is added) |
+| payload | 0..243 bytes | Data; for SECURE_DATA see below (up to 231 bytes of text) |
 | crc16 | 2 bytes | CRC16-CCITT (poly 0x1021, init 0xFFFF) over header + payload |
 
 Header is 10 bytes, CRC is 2 bytes, so the maximum payload without encryption is 255 - 12 = 243 bytes.
@@ -48,16 +48,36 @@ The random backoff reduces collisions when several nodes receive the same frame 
 
 Each node periodically broadcasts a HELLO frame with `ttl` = 1 (not forwarded). Receivers record the sender in a neighbor table together with RSSI and a last-seen timestamp.
 
-## Planned: encryption
+## Encrypted frames (SECURE_DATA, v2)
 
-- AES-CCM with a pre-shared key for the first version
-- Nonce derived from `src` and a per-sender frame counter
-- The `ttl` field changes at every hop, so it must be excluded from the authenticated data
-- Replay protection: reject frames whose counter is not newer than the last one seen from that sender
+Version history: v1 had DATA, ACK and HELLO. v2 added type 0x04 SECURE_DATA; a v1 node rejects v2 frames by version, so all nodes must run the same version.
+
+Payload of a SECURE_DATA frame:
+
+| Field | Size | Description |
+|---|---|---|
+| counter | 4 bytes | Sender's frame counter, little-endian, in clear |
+| ciphertext | 0..231 bytes | AES-128-CCM encrypted text |
+| tag | 8 bytes | CCM authentication tag (MIC) |
+
+- Cipher: AES-128-CCM (NIST SP 800-38C, RFC 3610) with a pre-shared network key, tag length 8, L = 2 (`core/aes128.c`, `core/ccm.c`, `core/secure.c`).
+- Nonce (13 bytes): `src` (2, big-endian) | `counter` (4, big-endian) | 7 zero bytes. It must never repeat for one key, so a sender never reuses a counter.
+- Authenticated header (AAD, 9 bytes): `version`, `type`, `src` (LE), `dst` (LE), `msg_id` (LE), `len`. `ttl` is **not** included because every relay decrements it.
+- Counter ranges: on STM32 a boot counter in flash gives boot N the counters `N << 16 .. (N << 16) | 0xFFFF`. When a range is used up the node takes the next boot value; sealing never goes past the range.
+- Frame CRC16 is kept: it rejects radio noise cheaply before any AES work.
+
+Receive order (`core/mesh_app.c`):
+
+1. CRC and format (`mesh_packet_parse`).
+2. SECURE_DATA: verify the tag and decrypt. Failure: drop, do **not** forward, and do not touch the duplicate cache (forged frames must not block real ones). With encryption on, plain DATA frames are dropped (no downgrade).
+3. Duplicate / own / TTL checks (`mesh_node_handle_rx`), as in v1.
+4. Replay check on (`src`, `counter`): a 32-counter sliding window per sender for the 16 most recently active senders (`core/replay.c`). An old frame that has left the duplicate cache is caught here.
+5. Deliver the decrypted text and/or forward the frame unchanged except for `ttl` and the CRC.
+
+Relays hold the network key, so they forward only authentic frames. Limitations are listed in [`security.md`](security.md).
 
 ## Open questions
 
 - Retransmission and ACK strategy for unicast messages
 - Seen-cache size for the real traffic level
-- Persistent boot counter instead of a random first `msg_id`
-- Duty-cycle limits at 868 MHz
+- Persistent boot counter also for `msg_id` (the encryption counter already uses one)

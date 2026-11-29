@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/AndriiLeonchyk/lora-mesh-stm32/actions/workflows/tests.yml/badge.svg)](https://github.com/AndriiLeonchyk/lora-mesh-stm32/actions/workflows/tests.yml)
 
-Experimental LoRa mesh network on STM32 (C), with AES encryption planned.
+Experimental LoRa mesh network on STM32 (C) with AES-CCM encryption.
 
 ## Status
 Work in progress (started November 2026). 
@@ -15,7 +15,8 @@ Currently done:
 - SX1276 driver: SPI register access, reset, `RegVersion` check, LoRa set-up (frequency, power, SF), non-blocking transmit and continuous receive with the DIO0 interrupt, packet RSSI/SNR, behind a platform interface (`radio/sx1276.c`); STM32 port in `platform/stm32/port`
 - Radio link test firmware: one board sends `ping N` every 5 s (0.8 % duty cycle at 868.1 MHz), the other receives and logs RSSI/SNR over UART
 - Mesh node firmware (same build on every board): node address from the STM32 unique ID, random first msg_id, own broadcast every ~10 s, deliver / forward / drop through the mesh core, forward after a random 50-300 ms backoff, 1 % duty-cycle limiter based on the computed time on air (`core/mesh_app.c`, `core/duty_cycle.c`, `core/airtime.c`)
-- AES-128 block cipher and AES-CCM authenticated encryption, checked against the FIPS-197, SP 800-38A and RFC 3610 test vectors (`core/aes128.c`, `core/ccm.c`); not yet used in the packet format
+- AES-128 block cipher and AES-CCM authenticated encryption, checked against the FIPS-197, SP 800-38A and RFC 3610 test vectors (`core/aes128.c`, `core/ccm.c`)
+- Encrypted mesh frames (protocol v2, `SECURE_DATA`): AES-CCM with the header as authenticated data, per-sender counter, sliding-window replay protection, no plaintext downgrade, counter ranges from a boot counter in flash (`core/secure.c`, `core/replay.c`, `platform/stm32/port/boot_counter.c`); see [`docs/security.md`](docs/security.md)
 - Link quality statistics for range and interference tests: packet delivery ratio from sequence-number gaps, duplicates, CRC errors, RSSI/SNR average and range, noise floor (`core/link_stats.c`)
 - LoRa time-on-air calculator (`tools/lora_airtime.py`)
 - Host unit tests for all of the above
@@ -46,15 +47,18 @@ core/              mesh logic in portable C, no hardware dependency
   mesh_app.c/.h    mesh node: own messages, forward queue with backoff, counters
   aes128.c/.h      AES-128 block cipher (encryption direction)
   ccm.c/.h         AES-CCM: encryption + authentication tag
+  secure.c/.h      encrypted mesh payload (counter | ciphertext | tag)
+  replay.c/.h      replay protection, sliding window per sender
 radio/             SX1276 (RFM95W) driver, no MCU dependency
   sx1276_regs.h    register map
   sx1276.c/.h      register access, reset, LoRa configuration, TX/RX
 platform/stm32/
   blink/           STM32CubeMX project for the Blue Pill
-  port/            SX1276 platform functions on STM32 HAL (SPI1, PA4, PB0, DIO0 flag)
+  port/            SX1276 platform functions on STM32 HAL (SPI1, PA4, PB0, DIO0 flag),
+                   boot counter in flash, example network key
 tests/             host unit tests (run on a PC)
 tools/             Python helper tools
-docs/              protocol, hardware and requirements
+docs/              protocol, security, hardware and requirements
 ```
 
 ## Hardware
@@ -157,9 +161,10 @@ Host unit tests, run on a PC:
 - `tests/test_mesh.c`: deduplication cache (including eviction), deliver/forward/drop decisions, own-packet echo, packet building and `msg_id` wrap-around, reboot with the same vs a new first `msg_id`, backoff range, a 4-node multi-hop line scenario
 - `tests/test_mesh_app.c`: time on air equal to the Python tool, duty-cycle budget (including a one-hour run that stays under 1 %), node addresses from chip IDs, own message schedule, invalid frames, forward backoff and full queue, frames held back by the duty cycle, and a simulated line network A - B - C where every message from A reaches C through B exactly once
 - `tests/test_crypto.c`: AES-128 against FIPS-197 and SP 800-38A vectors, key expansion, AES-CCM against RFC 3610 vector #1 and vectors cross-checked with Python `cryptography` (no header, header only, multi-block, 300-byte header, tags of 4/8/16 bytes), every single-bit change of payload, header or tag rejected with the output wiped, wrong key and wrong nonce rejected, in-place operation, argument checks
+- `tests/test_secure.c`: replay window (late, duplicate, too old, eviction), seal/open round trip through the frame format, TTL change accepted while any other header change, counter, ciphertext or tag change is rejected, wrong key, nonce differs between senders, counter range exhaustion, and secure mesh nodes: delivery and forward through a relay, an outsider with another key or no encryption cannot read or inject (and is not forwarded), a recorded frame sent again after it left the duplicate cache is rejected
 - `tests/test_link_stats.c`: delivery ratio with late start, gaps, rounding, duplicates, transmitter restart, RSSI/SNR/noise averages and report text, small buffers, parsing of `ping N`
 
-All nine suites pass. On hardware, two nodes exchange packets: the transmitter sends a ping every 5 s and the receiver logs every one over UART. First measurement (boards on one desk, 10 dBm): RSSI -26 to -37 dBm, SNR 8-9 dB; measured airtime of a 6-byte ping: 36 ms, as `tools/lora_airtime.py` predicts. Bring-up problems and fixes are logged in [`docs/hardware.md`](docs/hardware.md).
+All ten suites pass. On hardware, two nodes exchange packets: the transmitter sends a ping every 5 s and the receiver logs every one over UART. First measurement (boards on one desk, 10 dBm): RSSI -26 to -37 dBm, SNR 8-9 dB; measured airtime of a 6-byte ping: 36 ms, as `tools/lora_airtime.py` predicts. Bring-up problems and fixes are logged in [`docs/hardware.md`](docs/hardware.md).
 
 ## Roadmap
 - [x] Packet format with CRC16
@@ -176,13 +181,14 @@ All nine suites pass. On hardware, two nodes exchange packets: the transmitter s
 - [ ] Two-node LoRa link on real hardware, range and RSSI measurements
 - [ ] HELLO frames and neighbor table
 - [x] AES-128 and AES-CCM with official test vectors
-- [ ] Encrypted packet format (protocol v2) and replay protection
+- [x] Encrypted packet format (protocol v2) and replay protection, host-tested
+- [ ] Encrypted mesh verified over the air on the two boards
 
 ## Limitations
 - Early-stage educational project, not production-ready
 - Mesh forwarding is verified in host tests; on hardware there are only two nodes, so multi-hop needs the simulator or more boards
 - Real-world range and reliability have not been measured yet
-- Encryption design is not security-audited
+- Encryption design is not security-audited; limitations are listed in `docs/security.md`
 
 ## License
 MIT
