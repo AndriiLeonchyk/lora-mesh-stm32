@@ -59,7 +59,8 @@ static void test_empty_payload(void)
 /* Every defined frame type survives a round trip. */
 static void test_all_types_roundtrip(void)
 {
-    const uint8_t types[] = { MESH_TYPE_DATA, MESH_TYPE_ACK, MESH_TYPE_HELLO };
+    const uint8_t types[] = { MESH_TYPE_DATA, MESH_TYPE_ACK, MESH_TYPE_HELLO,
+                              MESH_TYPE_SECURE_DATA };
     for (size_t i = 0; i < sizeof(types); i++) {
         mesh_packet_t in = make_packet(types[i], 4);
         mesh_packet_t out;
@@ -174,7 +175,7 @@ static void test_unknown_type_rejected(void)
     mesh_packet_t out;
     uint8_t buf[MESH_MAX_FRAME_SIZE];
     int n = mesh_packet_serialize(&in, buf, sizeof(buf));
-    const uint8_t bad_types[] = { 0x00, 0x04, 0x7F, 0xFF };
+    const uint8_t bad_types[] = { 0x00, 0x05, 0x7F, 0xFF };
     for (size_t i = 0; i < sizeof(bad_types); i++) {
         buf[1] = bad_types[i];
         fix_crc(buf, n);

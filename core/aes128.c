@@ -33,7 +33,7 @@ static const uint8_t rcon[AES128_ROUNDS] = {
 /* Multiplies by 2 in GF(2^8) with the AES polynomial x^8 + x^4 + x^3 + x + 1. */
 static uint8_t xtime(uint8_t x)
 {
-    return (uint8_t)((x << 1) ^ ((x & 0x80u) ? 0x1bu : 0x00u));
+    return (uint8_t)(((unsigned)x << 1) ^ ((x & 0x80u) ? 0x1bu : 0x00u));
 }
 
 void aes128_init(aes128_ctx_t *ctx, const uint8_t key[AES128_KEY_SIZE])

@@ -16,7 +16,8 @@ static uint16_t get_u16_le(const uint8_t *p)
 
 bool mesh_type_is_known(uint8_t type)
 {
-    return type == MESH_TYPE_DATA || type == MESH_TYPE_ACK || type == MESH_TYPE_HELLO;
+    return type == MESH_TYPE_DATA || type == MESH_TYPE_ACK || type == MESH_TYPE_HELLO ||
+           type == MESH_TYPE_SECURE_DATA;
 }
 
 int mesh_packet_serialize(const mesh_packet_t *pkt, uint8_t *buf, size_t buf_size)
@@ -94,4 +95,4 @@ int mesh_packet_parse(const uint8_t *buf, size_t len, mesh_packet_t *pkt)
     memcpy(pkt->payload, &buf[MESH_HEADER_SIZE], pkt->len);
 
     return MESH_OK;
-}
+}

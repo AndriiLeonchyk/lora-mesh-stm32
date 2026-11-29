@@ -83,7 +83,7 @@ static void test_wrong_version(void)
     mesh_packet_t out;
     uint8_t buf[MESH_MAX_FRAME_SIZE];
 
-    in.version = 2;
+    in.version = MESH_PROTOCOL_VERSION + 1;
     int n = mesh_packet_serialize(&in, buf, sizeof(buf));
     CHECK(mesh_packet_parse(buf, (size_t)n, &out) == MESH_ERR_VERSION);
 }
@@ -170,4 +170,4 @@ int main(void)
     }
     printf("%d check(s) failed\n", failures);
     return 1;
-}
+}

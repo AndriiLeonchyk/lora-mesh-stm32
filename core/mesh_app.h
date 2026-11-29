@@ -11,6 +11,10 @@
  *     heard the same packet do not retransmit at the same time;
  *   - never transmits beyond the 1 % duty-cycle budget.
  *
+ * With a network key (mesh_app_enable_security), own messages are sent as
+ * encrypted SECURE_DATA frames, and only frames with a valid tag and a
+ * fresh counter are delivered or forwarded.
+ *
  * The platform calls three functions: mesh_app_on_frame() for every
  * received frame, mesh_app_poll() in the main loop to get the next frame
  * to transmit, and gives the current time in milliseconds. The same code
@@ -22,6 +26,8 @@
 #include "duty_cycle.h"
 #include "mesh.h"
 #include "packet.h"
+#include "replay.h"
+#include "secure.h"
 
 #define MESH_APP_QUEUE_SIZE   4u      /* frames waiting to be forwarded */
 #define MESH_APP_DEFAULT_TTL  3u      /* hops for own messages */
@@ -58,6 +64,10 @@ typedef struct {
     uint32_t dropped_ttl;      /* no hops left */
     uint32_t queue_full;       /* forward lost: queue full */
     uint32_t duty_waits;       /* a frame had to wait for duty-cycle budget */
+    uint32_t dropped_auth;     /* tag mismatch: forged, tampered or other key */
+    uint32_t dropped_replay;   /* valid frame received again later */
+    uint32_t dropped_plain;    /* unencrypted DATA while security is on */
+    uint32_t seal_failed;      /* own message not sent: counters used up */
 } mesh_app_counters_t;
 
 typedef struct {
@@ -69,6 +79,11 @@ typedef struct {
     uint32_t          own_counter;
     uint32_t          rng;     /* xorshift32 state, never 0 */
     uint8_t           duty_waiting;
+    uint8_t           secure_on;
+    secure_ctx_t      sec;
+    replay_t          replay;
+    uint8_t           rx_text[SECURE_MAX_TEXT];   /* last decrypted message */
+    mesh_packet_t     work;    /* scratch packet: keeps ~260 B off the small MCU stack */
     mesh_app_counters_t cnt;
 } mesh_app_t;
 
@@ -79,12 +94,25 @@ typedef enum {
     MESH_APP_RX_HANDLED        /* delivered and/or queued for forwarding */
 } mesh_app_rx_result_t;
 
+/* Drops decided by the security layer (the mesh core has its own reasons). */
+typedef enum {
+    MESH_APP_DROP_NONE = 0,
+    MESH_APP_DROP_AUTH,        /* tag mismatch */
+    MESH_APP_DROP_REPLAY,      /* counter already used / too old */
+    MESH_APP_DROP_PLAINTEXT    /* unencrypted DATA while security is on */
+} mesh_app_drop_t;
+
 typedef struct {
     mesh_app_rx_result_t result;
     uint8_t              actions;   /* MESH_ACTION_* flags */
     mesh_drop_reason_t   reason;    /* when dropped */
     int                  parse_status; /* mesh_status_t when invalid */
     uint8_t              queued;    /* 1 if a forward was queued */
+    mesh_app_drop_t      app_reason;/* security drop, if any */
+    uint8_t              secure;    /* 1 if the frame was encrypted and verified */
+    uint32_t             counter;   /* sender's counter (secure frames) */
+    const uint8_t       *text;      /* message text: decrypted, or the plain payload */
+    uint8_t              text_len;
     mesh_packet_t        pkt;       /* the received packet (if valid) */
 } mesh_app_rx_t;
 
@@ -97,6 +125,16 @@ typedef enum {
  * timer). It picks the first msg_id and drives the backoff / jitter. */
 void mesh_app_init(mesh_app_t *app, uint16_t addr, uint32_t seed,
                    const mesh_app_config_t *cfg, uint32_t now_ms);
+
+/* Switches on encryption with the network key. Own messages use counters
+ * first_counter..last_counter (see secure.h); frames without a valid tag
+ * are dropped and not forwarded. */
+void mesh_app_enable_security(mesh_app_t *app, const uint8_t key[SECURE_KEY_SIZE],
+                              uint32_t first_counter, uint32_t last_counter);
+
+/* Counters left for own messages (0 = give a new range, see secure.h). */
+uint32_t mesh_app_counters_left(const mesh_app_t *app);
+void mesh_app_set_counter_range(mesh_app_t *app, uint32_t first_counter, uint32_t last_counter);
 
 /* Handles a frame received from the radio (raw bytes). */
 mesh_app_rx_result_t mesh_app_on_frame(mesh_app_t *app, const uint8_t *frame,

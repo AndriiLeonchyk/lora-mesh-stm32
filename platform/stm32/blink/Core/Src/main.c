@@ -25,7 +25,18 @@
 #include <string.h>
 
 #include "link_stats.h"
+#include "boot_counter.h"
 #include "mesh_app.h"
+/* Network key: mesh_key.h (not in Git) if present, else the public example. */
+#if defined(__has_include)
+#if __has_include("mesh_key.h")
+#include "mesh_key.h"
+#else
+#include "mesh_key.example.h"
+#endif
+#else
+#include "mesh_key.example.h"
+#endif
 #include "sx1276.h"
 #include "sx1276_port.h"
 
@@ -47,6 +58,7 @@
 #define APP_MESH           1
 #define RADIO_ROLE_TX      1
 #define NODE_REPORT_MS     60000u  /* mesh: one summary line per minute */
+#define MESH_ENCRYPT       1       /* mesh: AES-CCM encrypted messages */
 /* A ping takes about 40 ms on air (SF7, BW 125 kHz). Every 5 s that is
  * 0.8 % of the time, under the 1 % duty-cycle limit of the 868.0-868.6 MHz
  * sub-band. Every 2 s it would be 2 %, which is not allowed. */
@@ -203,9 +215,15 @@ static void handle_radio_event(void)
 #endif /* !APP_MESH */
 
 #if APP_MESH
-static const char *drop_reason_text(mesh_drop_reason_t reason)
+static const char *drop_reason_text(const mesh_app_rx_t *rx)
 {
-  switch (reason) {
+  switch (rx->app_reason) {
+  case MESH_APP_DROP_AUTH:      return "bad tag (forged or other key)";
+  case MESH_APP_DROP_REPLAY:    return "replayed";
+  case MESH_APP_DROP_PLAINTEXT: return "unencrypted";
+  default:                      break;
+  }
+  switch (rx->reason) {
   case MESH_DROP_OWN:         return "own echo";
   case MESH_DROP_DUPLICATE:   return "duplicate";
   case MESH_DROP_TTL_EXPIRED: return "TTL expired";
@@ -260,7 +278,7 @@ static void mesh_radio_event(void)
   if (sx1276_read_packet(&radio, data, sizeof(data), &info) != SX1276_OK) {
     return;
   }
-  mesh_app_rx_t rx;
+  static mesh_app_rx_t rx;         /* ~300 bytes: keep it off the 1 KB stack */
   mesh_app_on_frame(&app, data, info.len, HAL_GetTick(), &rx);
 
   if (rx.result == MESH_APP_RX_INVALID) {
@@ -268,17 +286,17 @@ static void mesh_radio_event(void)
              (unsigned)info.len, rx.parse_status, (int)info.rssi_dbm);
   } else if (rx.result == MESH_APP_RX_DROPPED) {
     snprintf(line, sizeof(line), "DROP %s: from %04X #%u ttl %u, RSSI %d\r\n",
-             drop_reason_text(rx.reason), (unsigned)rx.pkt.src,
+             drop_reason_text(&rx), (unsigned)rx.pkt.src,
              (unsigned)rx.pkt.msg_id, (unsigned)rx.pkt.ttl, (int)info.rssi_dbm);
   } else {
     HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
     const char *what = (rx.actions & MESH_ACTION_DELIVER)
                            ? (rx.queued ? "DELIVER+FWD" : "DELIVER")
                            : "FWD";
-    snprintf(line, sizeof(line), "RX %s: from %04X #%u ttl %u, RSSI %d SNR %d: %.*s\r\n",
-             what, (unsigned)rx.pkt.src, (unsigned)rx.pkt.msg_id, (unsigned)rx.pkt.ttl,
-             (int)info.rssi_dbm, (int)info.snr_db,
-             (int)rx.pkt.len, (const char *)rx.pkt.payload);
+    snprintf(line, sizeof(line), "RX %s%s: from %04X #%u ttl %u, RSSI %d SNR %d: %.*s\r\n",
+             what, rx.secure ? " [enc]" : "", (unsigned)rx.pkt.src, (unsigned)rx.pkt.msg_id,
+             (unsigned)rx.pkt.ttl, (int)info.rssi_dbm, (int)info.snr_db,
+             (rx.actions & MESH_ACTION_DELIVER) ? (int)rx.text_len : 0, (const char *)rx.text);
   }
   log_line(line);
 }
@@ -302,9 +320,13 @@ static void mesh_try_send(uint32_t now)
   tx_busy = 1;
   tx_started_ms = now;
 
-  mesh_packet_t pkt;
+  static mesh_packet_t pkt;
   if (mesh_packet_parse(frame, len, &pkt) == MESH_OK) {
-    if (kind == MESH_APP_TX_OWN) {
+    if (kind == MESH_APP_TX_OWN && pkt.type == MESH_TYPE_SECURE_DATA) {
+      snprintf(line, sizeof(line), "TX own #%u ttl %u [enc, %u B on air]: msg %lu\r\n",
+               (unsigned)pkt.msg_id, (unsigned)pkt.ttl, (unsigned)len,
+               (unsigned long)(app.own_counter - 1u));
+    } else if (kind == MESH_APP_TX_OWN) {
       snprintf(line, sizeof(line), "TX own #%u ttl %u: %.*s\r\n",
                (unsigned)pkt.msg_id, (unsigned)pkt.ttl, (int)pkt.len, (const char *)pkt.payload);
     } else {
@@ -317,18 +339,59 @@ static void mesh_try_send(uint32_t now)
 
 static void mesh_report(void)
 {
-  static char line[200];
+  static char line[256];
   const mesh_app_counters_t *c = &app.cnt;
   snprintf(line, sizeof(line),
            "NODE %04X: sent %lu, fwd %lu, rx %lu, delivered %lu, dup %lu, "
-           "own echo %lu, ttl %lu, bad %lu, queue full %lu, duty waits %lu\r\n",
+           "own echo %lu, ttl %lu, bad %lu, queue full %lu, duty waits %lu, "
+           "auth %lu, replay %lu, plain %lu\r\n",
            (unsigned)app.node.addr, (unsigned long)c->own_sent, (unsigned long)c->forwarded,
            (unsigned long)c->rx_frames, (unsigned long)c->delivered,
            (unsigned long)c->dropped_dup, (unsigned long)c->dropped_own,
            (unsigned long)c->dropped_ttl, (unsigned long)c->rx_invalid,
-           (unsigned long)c->queue_full, (unsigned long)c->duty_waits);
+           (unsigned long)c->queue_full, (unsigned long)c->duty_waits,
+           (unsigned long)c->dropped_auth, (unsigned long)c->dropped_replay,
+           (unsigned long)c->dropped_plain);
   log_line(line);
 }
+
+#if MESH_ENCRYPT
+/* Gives the node a fresh range of 65536 encryption counters, based on the
+ * boot counter in flash: boot N uses N << 16 .. (N << 16) | 0xFFFF. A
+ * nonce is therefore never reused, even after a reset. */
+static int mesh_new_counter_range(void)
+{
+  static char line[96];
+  uint32_t boot = 0;
+  int rc = boot_counter_next(&boot);
+  if (rc != BOOT_COUNTER_OK) {
+    snprintf(line, sizeof(line), "Boot counter error %d: encryption disabled\r\n", rc);
+    log_line(line);
+    return 0;
+  }
+  if (boot > 0xFFFFu) {
+    log_line("Counter space used up: change the network key\r\n");
+    return 0;
+  }
+  uint32_t first = boot << 16;
+  if (!app.secure_on) {
+    static const uint8_t key[SECURE_KEY_SIZE] = MESH_NETWORK_KEY;
+    mesh_app_enable_security(&app, key, first, first | 0xFFFFu);
+  } else {
+    mesh_app_set_counter_range(&app, first, first | 0xFFFFu);
+  }
+  snprintf(line, sizeof(line), "Encryption on, boot %lu, counters %08lX..%08lX%s\r\n",
+           (unsigned long)boot, (unsigned long)first, (unsigned long)(first | 0xFFFFu),
+#ifdef MESH_KEY_IS_EXAMPLE
+           " (EXAMPLE KEY)"
+#else
+           ""
+#endif
+  );
+  log_line(line);
+  return 1;
+}
+#endif
 
 /* One pass of the mesh main loop. */
 static void mesh_loop(void)
@@ -347,6 +410,11 @@ static void mesh_loop(void)
     log_line("TX timeout\r\n");
     sx1276_start_rx(&radio);
   }
+#if MESH_ENCRYPT
+  if (app.secure_on && mesh_app_counters_left(&app) == 0u) {
+    mesh_new_counter_range();      /* about once a week at one message per 10 s */
+  }
+#endif
   mesh_try_send(now);
 
   if (now - last_report_ms >= NODE_REPORT_MS) {
@@ -410,6 +478,9 @@ int main(void)
     snprintf(msg, sizeof(msg), "Mesh node %04X, first msg_id %u\r\n",
              (unsigned)addr, (unsigned)app.node.next_msg_id);
     log_line(msg);
+#if MESH_ENCRYPT
+    mesh_new_counter_range();
+#endif
 #elif RADIO_ROLE_TX
     log_line("Role: transmitter\r\n");
 #else

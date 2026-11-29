@@ -69,3 +69,6 @@ tests/test_sx1276_regs
 # Python
 __pycache__/
 *.pyc
+
+# Network key (never commit): see platform/stm32/port/mesh_key.example.h
+platform/stm32/port/mesh_key.h

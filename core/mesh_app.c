@@ -54,6 +54,29 @@ void mesh_app_init(mesh_app_t *app, uint16_t addr, uint32_t seed,
     app->next_own_ms = now_ms + 1000u + next_random(app) % (app->cfg.jitter_ms + 1u);
 }
 
+void mesh_app_enable_security(mesh_app_t *app, const uint8_t key[SECURE_KEY_SIZE],
+                              uint32_t first_counter, uint32_t last_counter)
+{
+    if (app == NULL || key == NULL) {
+        return;
+    }
+    secure_init(&app->sec, key, first_counter, last_counter);
+    replay_init(&app->replay);
+    app->secure_on = 1;
+}
+
+uint32_t mesh_app_counters_left(const mesh_app_t *app)
+{
+    return (app != NULL && app->secure_on) ? secure_remaining(&app->sec) : 0u;
+}
+
+void mesh_app_set_counter_range(mesh_app_t *app, uint32_t first_counter, uint32_t last_counter)
+{
+    if (app != NULL) {
+        secure_set_range(&app->sec, first_counter, last_counter);
+    }
+}
+
 static mesh_app_slot_t *free_slot(mesh_app_t *app)
 {
     for (uint32_t i = 0; i < MESH_APP_QUEUE_SIZE; i++) {
@@ -84,9 +107,42 @@ mesh_app_rx_result_t mesh_app_on_frame(mesh_app_t *app, const uint8_t *frame,
         return r->result;
     }
     app->cnt.rx_frames++;
+    r->text = r->pkt.payload;
+    r->text_len = r->pkt.len;
 
-    mesh_packet_t fwd;
-    r->actions = mesh_node_handle_rx(&app->node, &r->pkt, &fwd, &r->reason);
+    /* Security first: a frame that is not authentic must not even enter
+     * the duplicate cache, or forged frames could block real ones. */
+    if (r->pkt.type == MESH_TYPE_SECURE_DATA) {
+        if (!app->secure_on ||
+            secure_open(&app->sec, &r->pkt, app->rx_text, &r->text_len, &r->counter) != SECURE_OK) {
+            app->cnt.dropped_auth++;
+            r->app_reason = MESH_APP_DROP_AUTH;
+            r->result = MESH_APP_RX_DROPPED;
+            return r->result;
+        }
+        r->secure = 1;
+        r->text = app->rx_text;
+    } else if (r->pkt.type == MESH_TYPE_DATA && app->secure_on) {
+        /* An attacker must not get around encryption by sending in clear. */
+        app->cnt.dropped_plain++;
+        r->app_reason = MESH_APP_DROP_PLAINTEXT;
+        r->result = MESH_APP_RX_DROPPED;
+        return r->result;
+    }
+
+    mesh_packet_t *fwd = &app->work;
+    r->actions = mesh_node_handle_rx(&app->node, &r->pkt, fwd, &r->reason);
+
+    /* A recent copy is caught as a duplicate above; an old frame recorded
+     * and sent again later is caught here by its counter. */
+    if (r->actions != MESH_ACTION_DROP && r->secure &&
+        replay_check(&app->replay, r->pkt.src, r->counter) != REPLAY_ACCEPT) {
+        app->cnt.dropped_replay++;
+        r->app_reason = MESH_APP_DROP_REPLAY;
+        r->actions = MESH_ACTION_DROP;
+        r->result = MESH_APP_RX_DROPPED;
+        return r->result;
+    }
 
     if (r->actions == MESH_ACTION_DROP) {
         switch (r->reason) {
@@ -104,7 +160,7 @@ mesh_app_rx_result_t mesh_app_on_frame(mesh_app_t *app, const uint8_t *frame,
     }
     if (r->actions & MESH_ACTION_FORWARD) {
         mesh_app_slot_t *slot = free_slot(app);
-        int n = (slot != NULL) ? mesh_packet_serialize(&fwd, slot->frame, sizeof(slot->frame)) : -1;
+        int n = (slot != NULL) ? mesh_packet_serialize(fwd, slot->frame, sizeof(slot->frame)) : -1;
         if (slot != NULL && n > 0) {
             slot->used = 1;
             slot->len = (uint8_t)n;
@@ -172,17 +228,28 @@ int mesh_app_poll(mesh_app_t *app, uint32_t now_ms, uint8_t *frame,
     if (tlen <= 0) {
         return 0;
     }
-    uint8_t frame_len = (uint8_t)(MESH_HEADER_SIZE + (uint32_t)tlen + MESH_CRC_SIZE);
+    uint32_t overhead = app->secure_on ? SECURE_OVERHEAD : 0u;
+    uint8_t frame_len = (uint8_t)(MESH_HEADER_SIZE + overhead + (uint32_t)tlen + MESH_CRC_SIZE);
+    if (app->secure_on && secure_remaining(&app->sec) == 0u) {
+        app->cnt.seal_failed++;            /* platform must give a new counter range */
+        return 0;
+    }
     if (!duty_allows(app, now_ms, frame_len)) {
         return 0;                          /* try again on a later poll */
     }
 
-    mesh_packet_t pkt;
-    if (mesh_node_build(&app->node, &pkt, MESH_TYPE_DATA, MESH_ADDR_BROADCAST,
+    mesh_packet_t *pkt = &app->work;
+    uint8_t type = app->secure_on ? MESH_TYPE_SECURE_DATA : MESH_TYPE_DATA;
+    if (mesh_node_build(&app->node, pkt, type, MESH_ADDR_BROADCAST,
                         app->cfg.ttl, (const uint8_t *)text, (uint8_t)tlen) != MESH_OK) {
         return 0;
     }
-    int n = mesh_packet_serialize(&pkt, frame, MESH_MAX_FRAME_SIZE);
+    if (app->secure_on &&
+        secure_seal(&app->sec, pkt, (const uint8_t *)text, (uint8_t)tlen) != SECURE_OK) {
+        app->cnt.seal_failed++;
+        return 0;
+    }
+    int n = mesh_packet_serialize(pkt, frame, MESH_MAX_FRAME_SIZE);
     if (n <= 0) {
         return 0;
     }

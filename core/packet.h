@@ -5,7 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MESH_PROTOCOL_VERSION 1
+/* v2 added MESH_TYPE_SECURE_DATA (encrypted payload, see secure.h). */
+#define MESH_PROTOCOL_VERSION 2
 #define MESH_ADDR_BROADCAST   0xFFFF
 
 #define MESH_HEADER_SIZE      10
@@ -16,7 +17,8 @@
 typedef enum {
     MESH_TYPE_DATA  = 0x01,
     MESH_TYPE_ACK   = 0x02,
-    MESH_TYPE_HELLO = 0x03
+    MESH_TYPE_HELLO = 0x03,
+    MESH_TYPE_SECURE_DATA = 0x04   /* AES-CCM encrypted DATA (since v2) */
 } mesh_type_t;
 
 typedef enum {
@@ -54,4 +56,4 @@ int mesh_packet_serialize(const mesh_packet_t *pkt, uint8_t *buf, size_t buf_siz
  * Returns MESH_OK or a negative mesh_status_t. */
 int mesh_packet_parse(const uint8_t *buf, size_t len, mesh_packet_t *pkt);
 
-#endif /* MESH_PACKET_H */
+#endif /* MESH_PACKET_H */
