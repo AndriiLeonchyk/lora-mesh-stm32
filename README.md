@@ -15,6 +15,7 @@ Currently done:
 - SX1276 driver: SPI register access, reset, `RegVersion` check, LoRa set-up (frequency, power, SF), non-blocking transmit and continuous receive with the DIO0 interrupt, packet RSSI/SNR, behind a platform interface (`radio/sx1276.c`); STM32 port in `platform/stm32/port`
 - Radio link test firmware: one board sends `ping N` every 5 s (0.8 % duty cycle at 868.1 MHz), the other receives and logs RSSI/SNR over UART
 - Mesh node firmware (same build on every board): node address from the STM32 unique ID, random first msg_id, own broadcast every ~10 s, deliver / forward / drop through the mesh core, forward after a random 50-300 ms backoff, 1 % duty-cycle limiter based on the computed time on air (`core/mesh_app.c`, `core/duty_cycle.c`, `core/airtime.c`)
+- AES-128 block cipher and AES-CCM authenticated encryption, checked against the FIPS-197, SP 800-38A and RFC 3610 test vectors (`core/aes128.c`, `core/ccm.c`); not yet used in the packet format
 - Link quality statistics for range and interference tests: packet delivery ratio from sequence-number gaps, duplicates, CRC errors, RSSI/SNR average and range, noise floor (`core/link_stats.c`)
 - LoRa time-on-air calculator (`tools/lora_airtime.py`)
 - Host unit tests for all of the above
@@ -43,6 +44,8 @@ core/              mesh logic in portable C, no hardware dependency
   airtime.c/.h     LoRa time on air (integer version of the Python tool)
   duty_cycle.c/.h  1 % duty-cycle limiter (airtime budget)
   mesh_app.c/.h    mesh node: own messages, forward queue with backoff, counters
+  aes128.c/.h      AES-128 block cipher (encryption direction)
+  ccm.c/.h         AES-CCM: encryption + authentication tag
 radio/             SX1276 (RFM95W) driver, no MCU dependency
   sx1276_regs.h    register map
   sx1276.c/.h      register access, reset, LoRa configuration, TX/RX
@@ -153,9 +156,10 @@ Host unit tests, run on a PC:
 - `tests/test_sx1276.c`: SX1276 driver against a simulated chip (registers, FIFO, reset, sleep-only LoRa switch): SPI read/write bit, burst and FIFO access, reset and `RegVersion` check, missing chip detected, full LoRa configuration at SF7 and SF12, argument checks, NSS released after an SPI error; transmit (FIFO, payload length, TxDone on DIO0), continuous receive (packet position from `RegFifoRxCurrentAddr`, CRC error, buffer too small), RSSI/SNR formula, and an end-to-end exchange between two simulated radios
 - `tests/test_mesh.c`: deduplication cache (including eviction), deliver/forward/drop decisions, own-packet echo, packet building and `msg_id` wrap-around, reboot with the same vs a new first `msg_id`, backoff range, a 4-node multi-hop line scenario
 - `tests/test_mesh_app.c`: time on air equal to the Python tool, duty-cycle budget (including a one-hour run that stays under 1 %), node addresses from chip IDs, own message schedule, invalid frames, forward backoff and full queue, frames held back by the duty cycle, and a simulated line network A - B - C where every message from A reaches C through B exactly once
+- `tests/test_crypto.c`: AES-128 against FIPS-197 and SP 800-38A vectors, key expansion, AES-CCM against RFC 3610 vector #1 and vectors cross-checked with Python `cryptography` (no header, header only, multi-block, 300-byte header, tags of 4/8/16 bytes), every single-bit change of payload, header or tag rejected with the output wiped, wrong key and wrong nonce rejected, in-place operation, argument checks
 - `tests/test_link_stats.c`: delivery ratio with late start, gaps, rounding, duplicates, transmitter restart, RSSI/SNR/noise averages and report text, small buffers, parsing of `ping N`
 
-All eight suites pass. On hardware, two nodes exchange packets: the transmitter sends a ping every 5 s and the receiver logs every one over UART. First measurement (boards on one desk, 10 dBm): RSSI -26 to -37 dBm, SNR 8-9 dB; measured airtime of a 6-byte ping: 36 ms, as `tools/lora_airtime.py` predicts. Bring-up problems and fixes are logged in [`docs/hardware.md`](docs/hardware.md).
+All nine suites pass. On hardware, two nodes exchange packets: the transmitter sends a ping every 5 s and the receiver logs every one over UART. First measurement (boards on one desk, 10 dBm): RSSI -26 to -37 dBm, SNR 8-9 dB; measured airtime of a 6-byte ping: 36 ms, as `tools/lora_airtime.py` predicts. Bring-up problems and fixes are logged in [`docs/hardware.md`](docs/hardware.md).
 
 ## Roadmap
 - [x] Packet format with CRC16
@@ -171,7 +175,8 @@ All eight suites pass. On hardware, two nodes exchange packets: the transmitter 
 - [x] Two-node ping test on hardware
 - [ ] Two-node LoRa link on real hardware, range and RSSI measurements
 - [ ] HELLO frames and neighbor table
-- [ ] AES-CCM encryption with replay protection
+- [x] AES-128 and AES-CCM with official test vectors
+- [ ] Encrypted packet format (protocol v2) and replay protection
 
 ## Limitations
 - Early-stage educational project, not production-ready
