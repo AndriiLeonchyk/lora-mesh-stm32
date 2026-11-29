@@ -18,7 +18,7 @@ Currently done:
 - Host unit tests for all of the above
 - Board bring-up: 72 MHz clock from the 8 MHz crystal, SPI1, USART1 and radio pins configured in STM32CubeMX; the firmware runs on both Blue Pill boards
 Planned: 
-- Range and RSSI/SNR measurements (UART log)
+- Range measurements (RSSI, SNR and delivery rate at increasing distance)
 - Mesh logic developed and tested in simulation first (Python / C on PC)
 
 ## Features (planned)
@@ -130,7 +130,7 @@ Host unit tests, run on a PC:
 - `tests/test_sx1276.c`: SX1276 driver against a simulated chip (registers, FIFO, reset, sleep-only LoRa switch): SPI read/write bit, burst and FIFO access, reset and `RegVersion` check, missing chip detected, full LoRa configuration at SF7 and SF12, argument checks, NSS released after an SPI error; transmit (FIFO, payload length, TxDone on DIO0), continuous receive (packet position from `RegFifoRxCurrentAddr`, CRC error, buffer too small), RSSI/SNR formula, and an end-to-end exchange between two simulated radios
 - `tests/test_mesh.c`: deduplication cache (including eviction), deliver/forward/drop decisions, own-packet echo, packet building and `msg_id` wrap-around, reboot with the same vs a new first `msg_id`, backoff range, a 4-node multi-hop line scenario
 
-All six suites pass. On hardware, two nodes exchange packets: the transmitter sends a ping every 5 s and the receiver's LED toggles in step with it (verified on video, boards about 30 cm apart). RSSI/SNR have not been read yet (needs a UART adapter). Bring-up problems and fixes are logged in [`docs/hardware.md`](docs/hardware.md).
+All six suites pass. On hardware, two nodes exchange packets: the transmitter sends a ping every 5 s and the receiver logs every one over UART. First measurement (boards on one desk, 10 dBm): RSSI -26 to -37 dBm, SNR 8-9 dB; measured airtime of a 6-byte ping: 36 ms, as `tools/lora_airtime.py` predicts. Bring-up problems and fixes are logged in [`docs/hardware.md`](docs/hardware.md).
 
 ## Roadmap
 - [x] Packet format with CRC16

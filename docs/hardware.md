@@ -150,6 +150,27 @@ What made programming reliable:
   **"Download verified successfully"** before testing.
 - **Robustness:** the receiver also polls `RegIrqFlags` every 100 ms, so it
   still receives if the DIO0 interrupt line is not connected.
+- **First measurement over UART** (receiver log read through an Arduino Uno
+  used as a USB-UART bridge: Uno RESET to GND, Blue Pill PA9 to Uno pin 1,
+  common GND; 115200 baud):
+
+  ```
+  SX1276 init: status 0, RegVersion 0x12
+  Role: receiver
+  RX 7 B, RSSI -28 dBm, SNR 9 dB: ping 41
+  RX 7 B, RSSI -27 dBm, SNR 9 dB: ping 42
+  RX 7 B, RSSI -26 dBm, SNR 9 dB: ping 43
+  RX 7 B, RSSI -37 dBm, SNR 8 dB: ping 44
+  ```
+
+  Boards on one desk, 10 dBm: a very strong signal (sensitivity at SF7 is
+  about -123 dBm). The transmitter logged `TX done in 36 ms`, matching the
+  airtime calculator.
+- **Loose contacts again:** during this test the logs showed repeated
+  `TX timeout`, a stream of `TX done` every 100 ms, a receiver that kept
+  restarting, and `RegVersion` jumping between `0xFF`, `0x00` and `0x12`.
+  The cause was a bad solder joint on the receiver's **PA7 (MOSI)**.
+  Symptoms that change when wires are touched point to contacts, not code.
 
 ### Start-up LED codes (PC13)
 
