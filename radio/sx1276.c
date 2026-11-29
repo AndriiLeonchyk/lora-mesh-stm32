@@ -363,3 +363,18 @@ int sx1276_read_packet(sx1276_t *dev, uint8_t *buf, uint8_t max_len,
     info->rssi_dbm = sx1276_packet_rssi_dbm(rssi_raw, snr);
     return SX1276_OK;
 }
+
+int sx1276_read_rssi_dbm(sx1276_t *dev, int16_t *rssi_dbm)
+{
+    if (rssi_dbm == NULL) {
+        return SX1276_ERR_ARGS;
+    }
+    uint8_t raw = 0;
+    int rc = sx1276_read_reg(dev, SX1276_REG_RSSI_VALUE, &raw);
+    if (rc != SX1276_OK) {
+        return rc;
+    }
+    /* HF port: RSSI = -157 + RssiValue (datasheet 5.5.5). */
+    *rssi_dbm = (int16_t)(-157 + (int16_t)raw);
+    return SX1276_OK;
+}

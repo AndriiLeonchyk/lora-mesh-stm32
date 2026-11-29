@@ -6,8 +6,8 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-$core  = @("core/crc16.c", "core/packet.c", "core/dedup.c", "core/mesh.c", "radio/sx1276.c")
-$tests = @("test_packet", "test_crc16", "test_packet_edge", "test_mesh", "test_sx1276_regs", "test_sx1276")
+$core  = @("core/crc16.c", "core/packet.c", "core/dedup.c", "core/mesh.c", "core/link_stats.c", "radio/sx1276.c")
+$tests = @("test_packet", "test_crc16", "test_packet_edge", "test_mesh", "test_sx1276_regs", "test_sx1276", "test_link_stats")
 $failed = 0
 
 foreach ($t in $tests) {

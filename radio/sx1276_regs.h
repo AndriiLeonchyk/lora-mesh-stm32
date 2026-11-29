@@ -28,6 +28,7 @@
 #define SX1276_REG_RX_NB_BYTES          0x13u  /* length of last received packet */
 #define SX1276_REG_PKT_SNR_VALUE        0x19u  /* SNR of last packet, signed, x4 */
 #define SX1276_REG_PKT_RSSI_VALUE       0x1Au  /* RSSI of last packet */
+#define SX1276_REG_RSSI_VALUE           0x1Bu  /* current RSSI (noise floor when idle) */
 #define SX1276_REG_MODEM_CONFIG_1       0x1Du  /* bandwidth, coding rate, header mode */
 #define SX1276_REG_MODEM_CONFIG_2       0x1Eu  /* spreading factor, payload CRC */
 #define SX1276_REG_PREAMBLE_MSB         0x20u  /* preamble length, high byte */

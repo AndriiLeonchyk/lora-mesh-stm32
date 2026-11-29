@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "link_stats.h"
 #include "sx1276.h"
 #include "sx1276_port.h"
 
@@ -47,6 +48,10 @@
 /* The receiver also asks the radio every 100 ms whether a packet came in,
  * so it still works if the DIO0 interrupt line is not connected. */
 #define RX_POLL_MS         100u
+/* Link statistics on the receiver: one "STATS" line after this many pings
+ * (20 pings = about 100 s), and a noise floor reading every second. */
+#define STATS_WINDOW       20u
+#define NOISE_SAMPLE_MS    1000u
 
 /* USER CODE END PD */
 
@@ -64,6 +69,7 @@ UART_HandleTypeDef huart1;
 static sx1276_t radio;
 static int radio_status = SX1276_ERR_ARGS;
 static uint8_t  tx_busy;           /* waiting for TxDone */
+static link_stats_t stats;         /* receiver: PDR, losses, RSSI/SNR, noise */
 static uint32_t tx_started_ms;
 #if RADIO_ROLE_TX
 static uint32_t last_ping_ms;
@@ -126,7 +132,7 @@ static void show_radio_error(void)
 static void handle_radio_event(void)
 {
   /* static: the stack is only 1 KB (CubeMX default), keep big buffers off it. */
-  static char line[128];
+  static char line[160];
   static uint8_t data[255];
   sx1276_event_t ev = SX1276_EVENT_NONE;
 
@@ -137,6 +143,9 @@ static void handle_radio_event(void)
 
   switch (ev) {
   case SX1276_EVENT_TX_DONE:
+    if (!tx_busy) {
+      break;                       /* no packet was being sent: ignore */
+    }
     tx_busy = 0;
     HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
     snprintf(line, sizeof(line), "TX done in %lu ms\r\n",
@@ -152,11 +161,26 @@ static void handle_radio_event(void)
                (unsigned)info.len, (int)info.rssi_dbm, (int)info.snr_db,
                (int)info.len, (const char *)data);
       log_line(line);
+
+      uint32_t seq;
+      if (link_stats_parse_ping(data, info.len, &seq)) {
+        link_stats_on_packet(&stats, seq, info.rssi_dbm, info.snr_db);
+        if (link_stats_expected(&stats) >= STATS_WINDOW) {
+          int n = link_stats_format(&stats, line, sizeof(line) - 2u);
+          if (n > 0) {
+            log_line("STATS ");
+            log_line(line);
+            log_line("\r\n");
+          }
+          link_stats_reset(&stats);
+        }
+      }
     }
     break;
   }
 
   case SX1276_EVENT_RX_CRC_ERROR:
+    link_stats_on_crc_error(&stats);
     log_line("RX: CRC error, packet dropped\r\n");
     break;
 
@@ -245,6 +269,16 @@ int main(void)
       if (HAL_GetTick() - last_poll_ms >= RX_POLL_MS) {
         last_poll_ms = HAL_GetTick();
         handle_radio_event();      /* reads RegIrqFlags; no flag = nothing to do */
+      }
+      /* Noise floor: RSSI while no packet is on air. Under interference
+       * it rises from about -120 dBm. */
+      static uint32_t last_noise_ms;
+      if (HAL_GetTick() - last_noise_ms >= NOISE_SAMPLE_MS) {
+        last_noise_ms = HAL_GetTick();
+        int16_t noise_dbm;
+        if (sx1276_read_rssi_dbm(&radio, &noise_dbm) == SX1276_OK) {
+          link_stats_on_noise(&stats, noise_dbm);
+        }
       }
     }
 #endif

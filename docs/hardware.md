@@ -172,6 +172,28 @@ What made programming reliable:
   The cause was a bad solder joint on the receiver's **PA7 (MOSI)**.
   Symptoms that change when wires are touched point to contacts, not code.
 
+### Link statistics (receiver)
+
+Every 20 pings (about 100 s) the receiver prints one summary line:
+
+```
+STATS PDR 95.0% (19/20), lost 1, dup 0, CRC 1, RSSI -88 [-95..-80] dBm, SNR 4 dB, noise -118 dBm
+```
+
+| Field | Meaning |
+|---|---|
+| PDR | packet delivery ratio: unique pings received / pings sent (from the sequence numbers) |
+| lost | sequence numbers that never arrived |
+| dup | the same ping received again |
+| CRC | packets heard but corrupted |
+| RSSI | average [min..max] signal strength of received packets |
+| SNR | average signal-to-noise ratio |
+| noise | average RSSI between packets, sampled once a second: the channel's noise floor |
+
+How to read it: far away, RSSI and SNR drop while the noise stays low.
+Under interference the **noise floor rises**, SNR drops and **CRC errors**
+appear even when RSSI is still high.
+
 ### Start-up LED codes (PC13)
 
 | LED | Meaning | Where to look |

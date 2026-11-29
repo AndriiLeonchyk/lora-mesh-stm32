@@ -632,6 +632,23 @@ static void test_two_radios(void)
     CHECK(info.len == sizeof(msg) && memcmp(buf, msg, sizeof(msg)) == 0);
 }
 
+static void test_noise_floor_rssi(void)
+{
+    mock_chip_t m;
+    sx1276_hal_t hal;
+    sx1276_t dev;
+    setup(&m, &hal, &dev);
+    int16_t dbm = 0;
+
+    m.regs[SX1276_REG_RSSI_VALUE] = 37;           /* quiet channel */
+    CHECK(sx1276_read_rssi_dbm(&dev, &dbm) == SX1276_OK);
+    CHECK(dbm == -120);
+    m.regs[SX1276_REG_RSSI_VALUE] = 97;           /* strong interference */
+    CHECK(sx1276_read_rssi_dbm(&dev, &dbm) == SX1276_OK);
+    CHECK(dbm == -60);
+    CHECK(sx1276_read_rssi_dbm(&dev, NULL) == SX1276_ERR_ARGS);
+}
+
 int main(void)
 {
     test_frf_calculation();
@@ -652,6 +669,7 @@ int main(void)
     test_receive_crc_error_and_too_long();
     test_rssi_formula();
     test_two_radios();
+    test_noise_floor_rssi();
 
     if (failures == 0) {
         printf("test_sx1276: all tests passed\n");

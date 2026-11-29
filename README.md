@@ -14,6 +14,7 @@ Currently done:
 - SX1276 register map (`radio/sx1276_regs.h`)
 - SX1276 driver: SPI register access, reset, `RegVersion` check, LoRa set-up (frequency, power, SF), non-blocking transmit and continuous receive with the DIO0 interrupt, packet RSSI/SNR, behind a platform interface (`radio/sx1276.c`); STM32 port in `platform/stm32/port`
 - Radio link test firmware: one board sends `ping N` every 5 s (0.8 % duty cycle at 868.1 MHz), the other receives and logs RSSI/SNR over UART
+- Link quality statistics for range and interference tests: packet delivery ratio from sequence-number gaps, duplicates, CRC errors, RSSI/SNR average and range, noise floor (`core/link_stats.c`)
 - LoRa time-on-air calculator (`tools/lora_airtime.py`)
 - Host unit tests for all of the above
 - Board bring-up: 72 MHz clock from the 8 MHz crystal, SPI1, USART1 and radio pins configured in STM32CubeMX; the firmware runs on both Blue Pill boards
@@ -37,6 +38,7 @@ core/              mesh logic in portable C, no hardware dependency
   crc16.c/.h       CRC-16/CCITT-FALSE
   dedup.c/.h       cache of recently seen messages
   mesh.c/.h        deliver / forward / drop decisions, backoff
+  link_stats.c/.h  PDR, losses, CRC errors, RSSI/SNR, noise floor
 radio/             SX1276 (RFM95W) driver, no MCU dependency
   sx1276_regs.h    register map
   sx1276.c/.h      register access, reset, LoRa configuration, TX/RX
@@ -95,6 +97,8 @@ Open `platform/stm32/blink` in VS Code with the STM32Cube extension and run **Bu
 In `platform/stm32/blink/Core/Src/main.c` set `RADIO_ROLE_TX` to `1` for the transmitter or `0` for the receiver, build and flash each board. The receiver prints every packet to USART1 (PA9, 115200 8N1):
 ```
 RX 7 B, RSSI -48 dBm, SNR 9 dB: ping 12
+...
+STATS PDR 100.0% (20/20), lost 0, dup 0, CRC 0, RSSI -27 [-37..-24] dBm, SNR 9 dB, noise -118 dBm
 ```
 On-board LED (PC13):
 
@@ -129,8 +133,9 @@ Host unit tests, run on a PC:
 - `tests/test_sx1276_regs.c`: SX1276 register map constants (868 MHz frequency word, SPI read/write bit, operating modes, IRQ flags)
 - `tests/test_sx1276.c`: SX1276 driver against a simulated chip (registers, FIFO, reset, sleep-only LoRa switch): SPI read/write bit, burst and FIFO access, reset and `RegVersion` check, missing chip detected, full LoRa configuration at SF7 and SF12, argument checks, NSS released after an SPI error; transmit (FIFO, payload length, TxDone on DIO0), continuous receive (packet position from `RegFifoRxCurrentAddr`, CRC error, buffer too small), RSSI/SNR formula, and an end-to-end exchange between two simulated radios
 - `tests/test_mesh.c`: deduplication cache (including eviction), deliver/forward/drop decisions, own-packet echo, packet building and `msg_id` wrap-around, reboot with the same vs a new first `msg_id`, backoff range, a 4-node multi-hop line scenario
+- `tests/test_link_stats.c`: delivery ratio with late start, gaps, rounding, duplicates, transmitter restart, RSSI/SNR/noise averages and report text, small buffers, parsing of `ping N`
 
-All six suites pass. On hardware, two nodes exchange packets: the transmitter sends a ping every 5 s and the receiver logs every one over UART. First measurement (boards on one desk, 10 dBm): RSSI -26 to -37 dBm, SNR 8-9 dB; measured airtime of a 6-byte ping: 36 ms, as `tools/lora_airtime.py` predicts. Bring-up problems and fixes are logged in [`docs/hardware.md`](docs/hardware.md).
+All seven suites pass. On hardware, two nodes exchange packets: the transmitter sends a ping every 5 s and the receiver logs every one over UART. First measurement (boards on one desk, 10 dBm): RSSI -26 to -37 dBm, SNR 8-9 dB; measured airtime of a 6-byte ping: 36 ms, as `tools/lora_airtime.py` predicts. Bring-up problems and fixes are logged in [`docs/hardware.md`](docs/hardware.md).
 
 ## Roadmap
 - [x] Packet format with CRC16

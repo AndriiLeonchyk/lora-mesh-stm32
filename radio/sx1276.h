@@ -125,6 +125,11 @@ int sx1276_read_packet(sx1276_t *dev, uint8_t *buf, uint8_t max_len,
  * (868 MHz band, datasheet section 5.5.5). Pure function. */
 int16_t sx1276_packet_rssi_dbm(uint8_t pkt_rssi, int8_t pkt_snr_raw);
 
+/* Current RSSI in dBm (RegRssiValue, 868 MHz band). Read in receive mode
+ * between packets, it is the noise floor: about -120 dBm on a quiet channel,
+ * higher when there is interference. */
+int sx1276_read_rssi_dbm(sx1276_t *dev, int16_t *rssi_dbm);
+
 /* FRF register value for a carrier frequency: f * 2^19 / 32 MHz.
  * 868 MHz -> 0xD90000. Pure function, no chip access. */
 uint32_t sx1276_frf_from_hz(uint32_t frequency_hz);
