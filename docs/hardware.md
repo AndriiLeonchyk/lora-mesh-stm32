@@ -172,6 +172,19 @@ What made programming reliable:
   The cause was a bad solder joint on the receiver's **PA7 (MOSI)**.
   Symptoms that change when wires are touched point to contacts, not code.
 
+### Mesh firmware on two boards
+
+Both boards run the same build. Addresses come from the chip IDs
+(`0E0C` and `4501`); every boot starts from a new random msg_id.
+Each node delivers the other's messages, forwards them with TTL 2 and
+drops its own message when the neighbour forwards it back. With only two
+nodes the forward is redundant; with three or more it carries messages
+past nodes that cannot hear each other.
+
+During the test one board showed 4 LED flashes and the other restarted
+now and then (`SX1276 init` repeated, `status -3, RegVersion 0x00` on one
+start, a few `TX timeout`): contacts and power again, not code.
+
 ### Link statistics (receiver)
 
 Every 20 pings (about 100 s) the receiver prints one summary line:

@@ -47,6 +47,13 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../radio/sx1276.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/link_stats.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/crc16.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/packet.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/dedup.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/mesh.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/airtime.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/duty_cycle.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/mesh_app.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../port/sx1276_port.c
 )
 

@@ -25,6 +25,7 @@
 #include <string.h>
 
 #include "link_stats.h"
+#include "mesh_app.h"
 #include "sx1276.h"
 #include "sx1276_port.h"
 
@@ -37,9 +38,15 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-/* Radio link test. Flash one board with 1 (sends "ping N" every 5 s)
- * and the other with 0 (listens and logs every packet). */
+/* What this firmware does:
+ *   APP_MESH 1  mesh node: the same firmware on every board. Each node
+ *               broadcasts "msg N" about every 10 s and forwards what it
+ *               hears from others (flooding with TTL, duplicates dropped).
+ *   APP_MESH 0  radio link test: RADIO_ROLE_TX 1 sends "ping N" every 5 s,
+ *               RADIO_ROLE_TX 0 receives and prints PDR / RSSI / SNR. */
+#define APP_MESH           1
 #define RADIO_ROLE_TX      1
+#define NODE_REPORT_MS     60000u  /* mesh: one summary line per minute */
 /* A ping takes about 40 ms on air (SF7, BW 125 kHz). Every 5 s that is
  * 0.8 % of the time, under the 1 % duty-cycle limit of the 868.0-868.6 MHz
  * sub-band. Every 2 s it would be 2 %, which is not allowed. */
@@ -69,11 +76,15 @@ UART_HandleTypeDef huart1;
 static sx1276_t radio;
 static int radio_status = SX1276_ERR_ARGS;
 static uint8_t  tx_busy;           /* waiting for TxDone */
-static link_stats_t stats;         /* receiver: PDR, losses, RSSI/SNR, noise */
 static uint32_t tx_started_ms;
+#if APP_MESH
+static mesh_app_t app;             /* mesh node state (core/mesh_app.c) */
+#else
+static link_stats_t stats;         /* receiver: PDR, losses, RSSI/SNR, noise */
 #if RADIO_ROLE_TX
 static uint32_t last_ping_ms;
 static uint32_t ping_counter;
+#endif
 #endif
 
 /* USER CODE END PV */
@@ -128,6 +139,7 @@ static void show_radio_error(void)
   HAL_Delay(1500);
 }
 
+#if !APP_MESH
 /* Reads one radio event (after DIO0) and logs it. */
 static void handle_radio_event(void)
 {
@@ -188,6 +200,161 @@ static void handle_radio_event(void)
     break;
   }
 }
+#endif /* !APP_MESH */
+
+#if APP_MESH
+static const char *drop_reason_text(mesh_drop_reason_t reason)
+{
+  switch (reason) {
+  case MESH_DROP_OWN:         return "own echo";
+  case MESH_DROP_DUPLICATE:   return "duplicate";
+  case MESH_DROP_TTL_EXPIRED: return "TTL expired";
+  default:                    return "invalid";
+  }
+}
+
+/* A seed that differs between boards and between boots: the chip's unique
+ * ID, the timer, and the low bits of the radio noise (RSSI), which are
+ * random. Used for the first msg_id, the backoff and the jitter. */
+static uint32_t make_seed(void)
+{
+  uint32_t seed = HAL_GetUIDw0() ^ (HAL_GetUIDw1() << 7) ^ (HAL_GetUIDw2() << 13) ^ HAL_GetTick();
+  for (int i = 0; i < 32; i++) {
+    int16_t rssi = 0;
+    sx1276_read_rssi_dbm(&radio, &rssi);
+    seed = (seed << 1) ^ (seed >> 31) ^ ((uint32_t)rssi & 1u);
+    HAL_Delay(1);
+  }
+  return seed;
+}
+
+/* Handles one radio event: a received frame goes to the mesh logic,
+ * TxDone puts the radio back into receive mode. */
+static void mesh_radio_event(void)
+{
+  static char line[160];
+  static uint8_t data[255];
+  sx1276_event_t ev = SX1276_EVENT_NONE;
+
+  if (sx1276_handle_dio0(&radio, &ev) != SX1276_OK) {
+    log_line("DIO0: SPI error\r\n");
+    return;
+  }
+
+  if (ev == SX1276_EVENT_TX_DONE) {
+    if (tx_busy) {
+      tx_busy = 0;
+      sx1276_start_rx(&radio);     /* half duplex: listen again */
+    }
+    return;
+  }
+  if (ev == SX1276_EVENT_RX_CRC_ERROR) {
+    log_line("RX: LoRa CRC error\r\n");
+    return;
+  }
+  if (ev != SX1276_EVENT_RX_DONE) {
+    return;
+  }
+
+  sx1276_rx_info_t info;
+  if (sx1276_read_packet(&radio, data, sizeof(data), &info) != SX1276_OK) {
+    return;
+  }
+  mesh_app_rx_t rx;
+  mesh_app_on_frame(&app, data, info.len, HAL_GetTick(), &rx);
+
+  if (rx.result == MESH_APP_RX_INVALID) {
+    snprintf(line, sizeof(line), "RX %u B: not a mesh frame (error %d), RSSI %d\r\n",
+             (unsigned)info.len, rx.parse_status, (int)info.rssi_dbm);
+  } else if (rx.result == MESH_APP_RX_DROPPED) {
+    snprintf(line, sizeof(line), "DROP %s: from %04X #%u ttl %u, RSSI %d\r\n",
+             drop_reason_text(rx.reason), (unsigned)rx.pkt.src,
+             (unsigned)rx.pkt.msg_id, (unsigned)rx.pkt.ttl, (int)info.rssi_dbm);
+  } else {
+    HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
+    const char *what = (rx.actions & MESH_ACTION_DELIVER)
+                           ? (rx.queued ? "DELIVER+FWD" : "DELIVER")
+                           : "FWD";
+    snprintf(line, sizeof(line), "RX %s: from %04X #%u ttl %u, RSSI %d SNR %d: %.*s\r\n",
+             what, (unsigned)rx.pkt.src, (unsigned)rx.pkt.msg_id, (unsigned)rx.pkt.ttl,
+             (int)info.rssi_dbm, (int)info.snr_db,
+             (int)rx.pkt.len, (const char *)rx.pkt.payload);
+  }
+  log_line(line);
+}
+
+/* Starts the next transmission if the mesh logic has one due. */
+static void mesh_try_send(uint32_t now)
+{
+  static uint8_t frame[MESH_MAX_FRAME_SIZE];
+  static char line[120];
+  uint8_t len = 0;
+  mesh_app_tx_kind_t kind;
+
+  if (tx_busy || !mesh_app_poll(&app, now, frame, &len, &kind)) {
+    return;
+  }
+  if (sx1276_send(&radio, frame, len) != SX1276_OK) {
+    log_line("TX: send failed\r\n");
+    sx1276_start_rx(&radio);
+    return;
+  }
+  tx_busy = 1;
+  tx_started_ms = now;
+
+  mesh_packet_t pkt;
+  if (mesh_packet_parse(frame, len, &pkt) == MESH_OK) {
+    if (kind == MESH_APP_TX_OWN) {
+      snprintf(line, sizeof(line), "TX own #%u ttl %u: %.*s\r\n",
+               (unsigned)pkt.msg_id, (unsigned)pkt.ttl, (int)pkt.len, (const char *)pkt.payload);
+    } else {
+      snprintf(line, sizeof(line), "TX fwd: from %04X #%u ttl %u\r\n",
+               (unsigned)pkt.src, (unsigned)pkt.msg_id, (unsigned)pkt.ttl);
+    }
+    log_line(line);
+  }
+}
+
+static void mesh_report(void)
+{
+  static char line[200];
+  const mesh_app_counters_t *c = &app.cnt;
+  snprintf(line, sizeof(line),
+           "NODE %04X: sent %lu, fwd %lu, rx %lu, delivered %lu, dup %lu, "
+           "own echo %lu, ttl %lu, bad %lu, queue full %lu, duty waits %lu\r\n",
+           (unsigned)app.node.addr, (unsigned long)c->own_sent, (unsigned long)c->forwarded,
+           (unsigned long)c->rx_frames, (unsigned long)c->delivered,
+           (unsigned long)c->dropped_dup, (unsigned long)c->dropped_own,
+           (unsigned long)c->dropped_ttl, (unsigned long)c->rx_invalid,
+           (unsigned long)c->queue_full, (unsigned long)c->duty_waits);
+  log_line(line);
+}
+
+/* One pass of the mesh main loop. */
+static void mesh_loop(void)
+{
+  static uint32_t last_poll_ms;
+  static uint32_t last_report_ms;
+  uint32_t now = HAL_GetTick();
+
+  /* Radio events: the DIO0 interrupt flag, or polling every 100 ms. */
+  if (sx1276_port_dio0_pending() || now - last_poll_ms >= RX_POLL_MS) {
+    last_poll_ms = now;
+    mesh_radio_event();
+  }
+  if (tx_busy && now - tx_started_ms > TX_TIMEOUT_MS) {
+    tx_busy = 0;                   /* TxDone missed: do not get stuck */
+    log_line("TX timeout\r\n");
+    sx1276_start_rx(&radio);
+  }
+  mesh_try_send(now);
+
+  if (now - last_report_ms >= NODE_REPORT_MS) {
+    last_report_ms = now;
+    mesh_report();
+  }
+}
+#endif /* APP_MESH */
 
 /* USER CODE END 0 */
 
@@ -235,7 +402,15 @@ int main(void)
 
   if (radio_status == SX1276_OK) {
     led_flashes(3, 80, 80);        /* radio found */
-#if RADIO_ROLE_TX
+#if APP_MESH
+    sx1276_start_rx(&radio);
+    mesh_app_config_t mesh_cfg = mesh_app_default_config();
+    uint16_t addr = mesh_app_addr_from_uid(HAL_GetUIDw0(), HAL_GetUIDw1(), HAL_GetUIDw2());
+    mesh_app_init(&app, addr, make_seed(), &mesh_cfg, HAL_GetTick());
+    snprintf(msg, sizeof(msg), "Mesh node %04X, first msg_id %u\r\n",
+             (unsigned)addr, (unsigned)app.node.next_msg_id);
+    log_line(msg);
+#elif RADIO_ROLE_TX
     log_line("Role: transmitter\r\n");
 #else
     log_line("Role: receiver\r\n");
@@ -259,6 +434,9 @@ int main(void)
       continue;
     }
 
+#if APP_MESH
+    mesh_loop();
+#else
     /* Events from the radio: the interrupt only set a flag. */
     if (sx1276_port_dio0_pending()) {
       handle_radio_event();
@@ -301,6 +479,7 @@ int main(void)
       last_ping_ms = now;
     }
 #endif
+#endif /* APP_MESH */
   }
   /* USER CODE END 3 */
 }

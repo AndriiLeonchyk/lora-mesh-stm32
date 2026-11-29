@@ -1,0 +1,120 @@
+#ifndef MESH_APP_H
+#define MESH_APP_H
+
+/* Mesh node application: everything a node does between the radio and
+ * the user, with no hardware dependency.
+ *
+ *   - sends its own message (broadcast "msg N") every period, with jitter
+ *     so that nodes do not keep talking at the same moment;
+ *   - checks every received frame and decides: deliver / forward / drop;
+ *   - delays each forward by a random backoff, so that neighbors that
+ *     heard the same packet do not retransmit at the same time;
+ *   - never transmits beyond the 1 % duty-cycle budget.
+ *
+ * The platform calls three functions: mesh_app_on_frame() for every
+ * received frame, mesh_app_poll() in the main loop to get the next frame
+ * to transmit, and gives the current time in milliseconds. The same code
+ * runs on STM32 and in the PC tests / simulator. */
+
+#include <stdint.h>
+
+#include "airtime.h"
+#include "duty_cycle.h"
+#include "mesh.h"
+#include "packet.h"
+
+#define MESH_APP_QUEUE_SIZE   4u      /* frames waiting to be forwarded */
+#define MESH_APP_DEFAULT_TTL  3u      /* hops for own messages */
+
+typedef struct {
+    uint32_t period_ms;        /* own message period, e.g. 10000 */
+    uint32_t jitter_ms;        /* random extra delay 0..jitter_ms */
+    uint32_t backoff_min_ms;   /* forward delay range */
+    uint32_t backoff_max_ms;
+    uint8_t  ttl;              /* TTL of own messages */
+    uint16_t duty_permille;    /* 10 = 1 % */
+    uint32_t duty_cap_us;      /* largest burst of airtime */
+    lora_params_t radio;       /* for the time-on-air calculation */
+} mesh_app_config_t;
+
+/* period 10 s + 0..2 s, backoff 50..300 ms, TTL 3, 1 % with a 2 s burst. */
+mesh_app_config_t mesh_app_default_config(void);
+
+typedef struct {
+    uint8_t  used;
+    uint32_t due_ms;           /* when to transmit */
+    uint8_t  len;
+    uint8_t  frame[MESH_MAX_FRAME_SIZE];
+} mesh_app_slot_t;
+
+typedef struct {
+    uint32_t own_sent;         /* own messages transmitted */
+    uint32_t forwarded;        /* frames retransmitted for others */
+    uint32_t rx_frames;        /* valid mesh frames received */
+    uint32_t rx_invalid;       /* not a valid mesh frame (CRC, format) */
+    uint32_t delivered;        /* passed to the application */
+    uint32_t dropped_own;      /* our own packet came back */
+    uint32_t dropped_dup;      /* already seen */
+    uint32_t dropped_ttl;      /* no hops left */
+    uint32_t queue_full;       /* forward lost: queue full */
+    uint32_t duty_waits;       /* a frame had to wait for duty-cycle budget */
+} mesh_app_counters_t;
+
+typedef struct {
+    mesh_app_config_t cfg;
+    mesh_node_t       node;
+    duty_cycle_t      duty;
+    mesh_app_slot_t   queue[MESH_APP_QUEUE_SIZE];
+    uint32_t          next_own_ms;
+    uint32_t          own_counter;
+    uint32_t          rng;     /* xorshift32 state, never 0 */
+    uint8_t           duty_waiting;
+    mesh_app_counters_t cnt;
+} mesh_app_t;
+
+/* Result of mesh_app_on_frame(), for logging. */
+typedef enum {
+    MESH_APP_RX_INVALID = 0,   /* bad CRC / not our format: ignored */
+    MESH_APP_RX_DROPPED,       /* valid, but own / duplicate / TTL expired */
+    MESH_APP_RX_HANDLED        /* delivered and/or queued for forwarding */
+} mesh_app_rx_result_t;
+
+typedef struct {
+    mesh_app_rx_result_t result;
+    uint8_t              actions;   /* MESH_ACTION_* flags */
+    mesh_drop_reason_t   reason;    /* when dropped */
+    int                  parse_status; /* mesh_status_t when invalid */
+    uint8_t              queued;    /* 1 if a forward was queued */
+    mesh_packet_t        pkt;       /* the received packet (if valid) */
+} mesh_app_rx_t;
+
+typedef enum {
+    MESH_APP_TX_OWN = 1,
+    MESH_APP_TX_FORWARD = 2
+} mesh_app_tx_kind_t;
+
+/* seed: any value that differs between boots (chip ID, radio noise,
+ * timer). It picks the first msg_id and drives the backoff / jitter. */
+void mesh_app_init(mesh_app_t *app, uint16_t addr, uint32_t seed,
+                   const mesh_app_config_t *cfg, uint32_t now_ms);
+
+/* Handles a frame received from the radio (raw bytes). */
+mesh_app_rx_result_t mesh_app_on_frame(mesh_app_t *app, const uint8_t *frame,
+                                       uint8_t len, uint32_t now_ms,
+                                       mesh_app_rx_t *out);
+
+/* Asks for the next frame to transmit now. Returns 1 and fills frame /
+ * len / kind if something is due and the duty-cycle budget allows it
+ * (the budget is spent); returns 0 otherwise. frame must hold
+ * MESH_MAX_FRAME_SIZE bytes. Forwards go before own messages. */
+int mesh_app_poll(mesh_app_t *app, uint32_t now_ms, uint8_t *frame,
+                  uint8_t *len, mesh_app_tx_kind_t *kind);
+
+/* Number of frames waiting in the forward queue. */
+uint32_t mesh_app_queued(const mesh_app_t *app);
+
+/* Derives a node address from a chip unique ID (e.g. STM32 96-bit UID).
+ * Never returns 0x0000 or the broadcast address 0xFFFF. */
+uint16_t mesh_app_addr_from_uid(uint32_t w0, uint32_t w1, uint32_t w2);
+
+#endif /* MESH_APP_H */
