@@ -48,7 +48,7 @@ typedef struct {
     uint32_t neighbor_timeout_ms; /* forget a neighbor silent this long */
 } mesh_app_config_t;
 
-/* period 10 s + 0..2 s, backoff 50..300 ms, TTL 3, 1 % with a 2 s burst,
+/* period 10 s + 0..2 s, backoff 50..1000 ms, TTL 3, 1 % with a 2 s burst,
  * HELLO every 30 s + 0..2 s, neighbor forgotten after 100 s (~3 HELLOs lost). */
 mesh_app_config_t mesh_app_default_config(void);
 

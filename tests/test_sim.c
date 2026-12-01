@@ -67,14 +67,14 @@ static void test_hidden_nodes_collide(void)
     CHECK(sim.stats[1].rx_ok == 0);
     CHECK(sim.delivered[1][0] == 0 && sim.delivered[1][2] == 0);
 
-    /* 1 s apart both arrive. (Closer than ~350 ms, C's frame could meet
-     * B forwarding A's one after its 50..300 ms backoff.) */
+    /* 2 s apart both arrive. (Closer than ~1.1 s, C's frame could meet
+     * B forwarding A's one after its 50..1000 ms backoff.) */
     quiet_start(&sim, 3);
     sim_link(&sim, 0, 1, -70, 8, 0);
     sim_link(&sim, 1, 2, -70, 8, 0);
     sim.node[0].next_own_ms = 10;
-    sim.node[2].next_own_ms = 1010;
-    sim_run(&sim, 2000);
+    sim.node[2].next_own_ms = 2010;
+    sim_run(&sim, 4000);
     CHECK(sim.stats[1].rx_collision == 0);
     CHECK(sim.delivered[1][0] == 1 && sim.delivered[1][2] == 1);
 }

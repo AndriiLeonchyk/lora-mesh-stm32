@@ -27,7 +27,7 @@ mesh_app_config_t mesh_app_default_config(void)
     c.period_ms = 10000u;
     c.jitter_ms = 2000u;
     c.backoff_min_ms = 50u;
-    c.backoff_max_ms = 300u;
+    c.backoff_max_ms = 1000u;       /* wide: copies from two paths rarely meet (docs/simulator.md) */
     c.ttl = MESH_APP_DEFAULT_TTL;
     c.duty_permille = 10u;          /* 1 % */
     c.duty_cap_us = 2000000u;       /* at most 2 s of airtime in one burst */

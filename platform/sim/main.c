@@ -7,7 +7,7 @@
  *
  * period_s is how often every node sends its own message (default 10 s),
  * ttl is the hop limit of own messages (default 3), backoff_max_ms the
- * longest random delay before a forward (default 300 ms).
+ * longest random delay before a forward (default 1000 ms).
  *
  * Scenarios:
  *   line    5 nodes in a line: multi-hop delivery 0 -> 4

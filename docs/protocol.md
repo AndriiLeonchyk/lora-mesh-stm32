@@ -42,6 +42,7 @@ The random backoff reduces collisions when several nodes receive the same frame 
 - The seen-cache holds the last 32 (`src`, `msg_id`) pairs (`MESH_DEDUP_SIZE`, 128 bytes of RAM). When full, the oldest entry is overwritten.
 - Known limitation: the cache has no time-based expiry. In a busy network an entry can be evicted before the last copy of that message arrives, and the node then forwards it a second time. TTL still bounds this. The cache size has to be chosen for the expected traffic (to be measured on hardware).
 - `mesh_node_handle_rx()` returns flags: `DELIVER`, `FORWARD`, both (broadcast), or none (drop, with a reason: invalid, own, duplicate, ttl expired). It does not touch the radio; the caller serializes the forwarded copy (which recomputes the CRC) and sends it after `mesh_backoff_ms()`.
+- Default backoff in the node: 50..1000 ms (`mesh_app_default_config()`). It was 50..300 ms; the simulator showed that copies of one message arriving over two paths often collided with the narrow range (see [`simulator.md`](simulator.md), finding 4). Cost: up to 1 s extra latency per hop.
 - `mesh_backoff_ms()` takes the random number as an argument, so the same code runs on the STM32 (hardware randomness) and in PC tests.
 
 ## HELLO frames

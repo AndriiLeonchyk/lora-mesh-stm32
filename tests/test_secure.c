@@ -241,13 +241,13 @@ static void test_secure_delivery_and_forward(void)
     uint8_t flen = 0;
     mesh_app_tx_kind_t kind;
     int got = 0;
-    for (uint32_t t = 1000; t <= 1300 && !got; t++) {
+    for (uint32_t t = 1000; t <= 1000u + b.cfg.backoff_max_ms && !got; t++) {
         got = mesh_app_poll(&b, t, fwd, &flen, &kind);
     }
     CHECK(got && kind == MESH_APP_TX_FORWARD);
     mesh_app_t c;
     make_node(&c, 0x00C0, KEY, 3);
-    CHECK(mesh_app_on_frame(&c, fwd, flen, 0, 0, 1400, &rx) == MESH_APP_RX_HANDLED);
+    CHECK(mesh_app_on_frame(&c, fwd, flen, 0, 0, 2100, &rx) == MESH_APP_RX_HANDLED);
     CHECK(rx.pkt.ttl == MESH_APP_DEFAULT_TTL - 1);
     CHECK(memcmp(rx.text, "msg 0", 5) == 0);
 }
