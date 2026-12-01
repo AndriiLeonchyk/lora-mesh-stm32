@@ -4,6 +4,8 @@
 
 Experimental LoRa mesh network on STM32 (C) with AES-CCM encryption.
 
+Live monitor for this network: [lora-mesh-monitor](https://github.com/AndriiLeonchyk/lora-mesh-monitor) (Python) reads the gateway node's UART log and shows every node with its route, delivery ratio, RSSI and SNR.
+
 ## Status
 Work in progress (started November 2026). 
 Currently done: 
@@ -21,9 +23,10 @@ Currently done:
 - LoRa time-on-air calculator (`tools/lora_airtime.py`)
 - Host unit tests for all of the above
 - Board bring-up: 72 MHz clock from the 8 MHz crystal, SPI1, USART1 and radio pins configured in STM32CubeMX; the firmware runs on both Blue Pill boards
+- Mesh firmware tested on the two boards: the gateway delivers and relays the other node's messages, observed live with [lora-mesh-monitor](https://github.com/AndriiLeonchyk/lora-mesh-monitor)
 Planned: 
 - Range measurements (RSSI, SNR and delivery rate at increasing distance)
-- Mesh firmware test on the two boards; multi-node network simulator on a PC
+- Multi-node network simulator on a PC
 
 ## Features (planned)
 - SX1276 (RFM95W) driver over SPI
@@ -191,4 +194,4 @@ All ten suites pass. On hardware, two nodes exchange packets: the transmitter se
 - Encryption design is not security-audited; limitations are listed in `docs/security.md`
 
 ## License
-MIT
+MIT
