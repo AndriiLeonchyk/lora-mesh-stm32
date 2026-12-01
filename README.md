@@ -121,6 +121,14 @@ DROP own echo: from 0E0C #40491 ttl 2, RSSI -21
 ```
 Each node broadcasts its own message, the other node delivers it and floods it on with TTL - 1, and the sender recognises its own message coming back and drops it. Every 60 s a `NODE` line sums up the counters.
 
+### Network simulator
+Several virtual nodes run the real node code over a simulated radio (time on air, collisions, half duplex, loss, failing nodes):
+```
+.\platform\sim\build_sim.ps1
+.\platform\sim\mesh_sim.exe line 600
+```
+Scenarios `line`, `ring`, `grid`, `dense`, `hidden`. Model, options and findings (TTL vs. network diameter, duty-cycle limit at the busiest relay, broadcast storm, colliding copies in a ring): [`docs/simulator.md`](docs/simulator.md).
+
 ### Radio link test
 Set `APP_MESH` to `0` for the two-board link test below.
 
@@ -169,7 +177,9 @@ Host unit tests, run on a PC:
 - `tests/test_link_stats.c`: delivery ratio with late start, gaps, rounding, duplicates, transmitter restart, RSSI/SNR/noise averages and report text, small buffers, parsing of `ping N`
 - `tests/test_neighbor.c`: neighbor table (new / updated / repeated HELLO, lost HELLOs from sequence gaps with wrap-around, reboot not counted as loss, timeout across the tick wrap, full table replaces the oldest, argument checks) and HELLO in the node: frame format and schedule, switched off, one hop only and kept out of the duplicate cache, sent in clear with encryption on, and an A - B - C network where A and C see only B, and B forgets C after it is switched off
 
-All eleven suites pass. On hardware, two nodes exchange packets: the transmitter sends a ping every 5 s and the receiver logs every one over UART. First measurement (boards on one desk, 10 dBm): RSSI -26 to -37 dBm, SNR 8-9 dB; measured airtime of a 6-byte ping: 36 ms, as `tools/lora_airtime.py` predicts. Bring-up problems and fixes are logged in [`docs/hardware.md`](docs/hardware.md).
+- `tests/test_sim.c`: simulator radio model (hidden-node collision, partial overlap, half duplex, random loss, switched-off node) and mesh scenarios: TTL limit in a 5-node line, a ring where each message is forwarded at most once per node, copies colliding in a ring and a wider backoff fixing it, a relay that fails and comes back, deterministic runs
+
+All twelve suites pass. On hardware, two nodes exchange packets: the transmitter sends a ping every 5 s and the receiver logs every one over UART. First measurement (boards on one desk, 10 dBm): RSSI -26 to -37 dBm, SNR 8-9 dB; measured airtime of a 6-byte ping: 36 ms, as `tools/lora_airtime.py` predicts. Bring-up problems and fixes are logged in [`docs/hardware.md`](docs/hardware.md).
 
 ## Roadmap
 - [x] Packet format with CRC16
@@ -178,7 +188,7 @@ All eleven suites pass. On hardware, two nodes exchange packets: the transmitter
 - [x] Board bring-up: 72 MHz HSE clock, SPI1, USART1 and radio pins configured, firmware runs on both boards
 - [x] Mesh node application (flooding, dedup, backoff, duty cycle) with a simulated 3-node network in the host tests
 - [x] Mesh node firmware verified on the two boards (deliver, forward, own-echo drop)
-- [ ] Multi-node network simulator on a PC (collisions, many nodes)
+- [x] Multi-node network simulator on a PC (collisions, hidden nodes, failing relay, many nodes)
 - [x] SX1276 SPI driver with host tests against a simulated chip
 - [x] First hardware test: read `RegVersion` = `0x12`
 - [x] LoRa TX/RX with the DIO0 interrupt (driver and host tests)
@@ -191,7 +201,7 @@ All eleven suites pass. On hardware, two nodes exchange packets: the transmitter
 
 ## Limitations
 - Early-stage educational project, not production-ready
-- Mesh forwarding is verified in host tests; on hardware there are only two nodes, so multi-hop needs the simulator or more boards
+- Mesh forwarding is verified in host tests and the simulator; on hardware there are only two nodes, so multi-hop is not yet verified over the air
 - Real-world range and reliability have not been measured yet
 - Encryption design is not security-audited; limitations are listed in `docs/security.md`
 
