@@ -279,9 +279,13 @@ static void mesh_radio_event(void)
     return;
   }
   static mesh_app_rx_t rx;         /* ~300 bytes: keep it off the 1 KB stack */
-  mesh_app_on_frame(&app, data, info.len, HAL_GetTick(), &rx);
+  mesh_app_on_frame(&app, data, info.len, info.rssi_dbm, info.snr_db, HAL_GetTick(), &rx);
 
-  if (rx.result == MESH_APP_RX_INVALID) {
+  if (rx.result == MESH_APP_RX_HANDLED && rx.hello) {
+    snprintf(line, sizeof(line), "RX HELLO from %04X #%u, RSSI %d SNR %d%s\r\n",
+             (unsigned)rx.pkt.src, (unsigned)rx.pkt.msg_id, (int)info.rssi_dbm,
+             (int)info.snr_db, rx.neighbor == NEIGHBOR_NEW ? ": new neighbor" : "");
+  } else if (rx.result == MESH_APP_RX_INVALID) {
     snprintf(line, sizeof(line), "RX %u B: not a mesh frame (error %d), RSSI %d\r\n",
              (unsigned)info.len, rx.parse_status, (int)info.rssi_dbm);
   } else if (rx.result == MESH_APP_RX_DROPPED) {
@@ -360,6 +364,8 @@ static void mesh_try_send(uint32_t now)
     } else if (kind == MESH_APP_TX_OWN) {
       snprintf(line, sizeof(line), "TX own #%u ttl %u: %.*s\r\n",
                (unsigned)pkt.msg_id, (unsigned)pkt.ttl, (int)pkt.len, (const char *)pkt.payload);
+    } else if (kind == MESH_APP_TX_HELLO) {
+      snprintf(line, sizeof(line), "TX HELLO #%u\r\n", (unsigned)pkt.msg_id);
     } else {
       snprintf(line, sizeof(line), "TX fwd: from %04X #%u ttl %u\r\n",
                (unsigned)pkt.src, (unsigned)pkt.msg_id, (unsigned)pkt.ttl);
@@ -384,6 +390,24 @@ static void mesh_report(void)
            (unsigned long)c->dropped_auth, (unsigned long)c->dropped_replay,
            (unsigned long)c->dropped_plain);
   log_line(line);
+
+  /* Neighbor table: who this node hears directly, from their HELLOs. */
+  uint32_t now = HAL_GetTick();
+  snprintf(line, sizeof(line), "NEIGHBORS %lu (hello sent %lu, rx %lu, lost %lu)\r\n",
+           (unsigned long)neighbor_count(&app.neighbors), (unsigned long)c->hello_sent,
+           (unsigned long)c->hello_rx, (unsigned long)c->neighbors_lost);
+  log_line(line);
+  for (uint32_t i = 0; i < NEIGHBOR_MAX; i++) {
+    const neighbor_t *n = neighbor_at(&app.neighbors, i);
+    if (n == NULL) {
+      continue;
+    }
+    snprintf(line, sizeof(line), "  %04X: RSSI %d SNR %d, link %u%% (%lu heard, %lu missed), %lu s ago\r\n",
+             (unsigned)n->addr, (int)n->rssi_dbm, (int)n->snr_db,
+             (unsigned)neighbor_link_percent(n), (unsigned long)n->heard,
+             (unsigned long)n->missed, (unsigned long)((now - n->last_seen_ms) / 1000u));
+    log_line(line);
+  }
 }
 
 #if MESH_ENCRYPT

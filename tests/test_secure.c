@@ -197,6 +197,7 @@ static void make_node(mesh_app_t *app, uint16_t addr, const uint8_t *key, uint32
 {
     mesh_app_config_t cfg = mesh_app_default_config();
     cfg.period_ms = 1000000u;               /* no own messages unless asked */
+    cfg.hello_period_ms = 0u;               /* no HELLOs: only the frames under test */
     mesh_app_init(app, addr, addr * 31u + boot, &cfg, 0);
     if (key != NULL) {
         mesh_app_enable_security(app, key, boot << 16, (boot << 16) | 0xFFFFu);
@@ -229,7 +230,7 @@ static void test_secure_delivery_and_forward(void)
     CHECK(!contains(on_air.payload, on_air.len, "msg 0"));   /* not in clear */
 
     mesh_app_rx_t rx;
-    CHECK(mesh_app_on_frame(&b, frame, len, 1000, &rx) == MESH_APP_RX_HANDLED);
+    CHECK(mesh_app_on_frame(&b, frame, len, 0, 0, 1000, &rx) == MESH_APP_RX_HANDLED);
     CHECK(rx.secure == 1);
     CHECK(rx.actions == (MESH_ACTION_DELIVER | MESH_ACTION_FORWARD));
     CHECK(rx.text_len == 5 && memcmp(rx.text, "msg 0", 5) == 0);
@@ -246,7 +247,7 @@ static void test_secure_delivery_and_forward(void)
     CHECK(got && kind == MESH_APP_TX_FORWARD);
     mesh_app_t c;
     make_node(&c, 0x00C0, KEY, 3);
-    CHECK(mesh_app_on_frame(&c, fwd, flen, 1400, &rx) == MESH_APP_RX_HANDLED);
+    CHECK(mesh_app_on_frame(&c, fwd, flen, 0, 0, 1400, &rx) == MESH_APP_RX_HANDLED);
     CHECK(rx.pkt.ttl == MESH_APP_DEFAULT_TTL - 1);
     CHECK(memcmp(rx.text, "msg 0", 5) == 0);
 }
@@ -264,20 +265,20 @@ static void test_outsider_cannot_read_or_inject(void)
 
     /* The attacker hears A but cannot read it. */
     uint8_t len = own_frame(&a, 1000, frame);
-    CHECK(mesh_app_on_frame(&x, frame, len, 1000, &rx) == MESH_APP_RX_DROPPED);
+    CHECK(mesh_app_on_frame(&x, frame, len, 0, 0, 1000, &rx) == MESH_APP_RX_DROPPED);
     CHECK(rx.app_reason == MESH_APP_DROP_AUTH);
-    CHECK(mesh_app_on_frame(&plain, frame, len, 1000, &rx) == MESH_APP_RX_DROPPED);
+    CHECK(mesh_app_on_frame(&plain, frame, len, 0, 0, 1000, &rx) == MESH_APP_RX_DROPPED);
     CHECK(rx.app_reason == MESH_APP_DROP_AUTH);
 
     /* Frames made with another key are dropped and NOT forwarded. */
     len = own_frame(&x, 2000, frame);
-    CHECK(mesh_app_on_frame(&b, frame, len, 2000, &rx) == MESH_APP_RX_DROPPED);
+    CHECK(mesh_app_on_frame(&b, frame, len, 0, 0, 2000, &rx) == MESH_APP_RX_DROPPED);
     CHECK(rx.app_reason == MESH_APP_DROP_AUTH);
     CHECK(mesh_app_queued(&b) == 0);
 
     /* Unencrypted frames are refused too (no downgrade). */
     len = own_frame(&plain, 3000, frame);
-    CHECK(mesh_app_on_frame(&b, frame, len, 3000, &rx) == MESH_APP_RX_DROPPED);
+    CHECK(mesh_app_on_frame(&b, frame, len, 0, 0, 3000, &rx) == MESH_APP_RX_DROPPED);
     CHECK(rx.app_reason == MESH_APP_DROP_PLAINTEXT);
     CHECK(mesh_app_queued(&b) == 0);
 
@@ -289,7 +290,7 @@ static void test_outsider_cannot_read_or_inject(void)
     p.dst ^= 0x0001;
     uint8_t forged[MESH_MAX_FRAME_SIZE];
     int n = mesh_packet_serialize(&p, forged, sizeof(forged));
-    CHECK(mesh_app_on_frame(&b, forged, (uint8_t)n, 4000, &rx) == MESH_APP_RX_DROPPED);
+    CHECK(mesh_app_on_frame(&b, forged, (uint8_t)n, 0, 0, 4000, &rx) == MESH_APP_RX_DROPPED);
     CHECK(rx.app_reason == MESH_APP_DROP_AUTH);
 
     CHECK(b.cnt.dropped_auth == 2 && b.cnt.dropped_plain == 1);
@@ -305,10 +306,10 @@ static void test_recorded_frame_replayed_later(void)
 
     uint8_t recorded[MESH_MAX_FRAME_SIZE];
     uint8_t rec_len = own_frame(&a, 1000, recorded);
-    CHECK(mesh_app_on_frame(&b, recorded, rec_len, 1000, &rx) == MESH_APP_RX_HANDLED);
+    CHECK(mesh_app_on_frame(&b, recorded, rec_len, 0, 0, 1000, &rx) == MESH_APP_RX_HANDLED);
 
     /* Right away the duplicate cache catches it. */
-    CHECK(mesh_app_on_frame(&b, recorded, rec_len, 1001, &rx) == MESH_APP_RX_DROPPED);
+    CHECK(mesh_app_on_frame(&b, recorded, rec_len, 0, 0, 1001, &rx) == MESH_APP_RX_DROPPED);
     CHECK(rx.reason == MESH_DROP_DUPLICATE);
 
     /* Later: 40 messages from 10 other nodes push it out of the 32-entry
@@ -322,18 +323,18 @@ static void test_recorded_frame_replayed_later(void)
     }
     for (uint32_t k = 0; k < 40; k++) {
         uint8_t len = own_frame(&others[k % 10], 2000 + k, frame);
-        CHECK(mesh_app_on_frame(&b, frame, len, 2000 + k, &rx) == MESH_APP_RX_HANDLED);
+        CHECK(mesh_app_on_frame(&b, frame, len, 0, 0, 2000 + k, &rx) == MESH_APP_RX_HANDLED);
     }
     uint32_t queued_before = mesh_app_queued(&b);
     uint32_t full_before = b.cnt.queue_full;
-    CHECK(mesh_app_on_frame(&b, recorded, rec_len, 3000, &rx) == MESH_APP_RX_DROPPED);
+    CHECK(mesh_app_on_frame(&b, recorded, rec_len, 0, 0, 3000, &rx) == MESH_APP_RX_DROPPED);
     CHECK(rx.app_reason == MESH_APP_DROP_REPLAY);
     CHECK(rx.queued == 0);                         /* not forwarded either */
     CHECK(mesh_app_queued(&b) == queued_before && b.cnt.queue_full == full_before);
 
     /* A's next real message is still welcome. */
     uint8_t len = own_frame(&a, 4000, frame);
-    CHECK(mesh_app_on_frame(&b, frame, len, 4000, &rx) == MESH_APP_RX_HANDLED);
+    CHECK(mesh_app_on_frame(&b, frame, len, 0, 0, 4000, &rx) == MESH_APP_RX_HANDLED);
     CHECK(b.cnt.dropped_replay == 1);
 }
 

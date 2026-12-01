@@ -32,6 +32,8 @@ mesh_app_config_t mesh_app_default_config(void)
     c.duty_permille = 10u;          /* 1 % */
     c.duty_cap_us = 2000000u;       /* at most 2 s of airtime in one burst */
     c.radio = lora_params_default();
+    c.hello_period_ms = 30000u;     /* a 12-byte HELLO is ~41 ms: 0.14 % of airtime */
+    c.neighbor_timeout_ms = 100000u;
     return c;
 }
 
@@ -52,6 +54,12 @@ void mesh_app_init(mesh_app_t *app, uint16_t addr, uint32_t seed,
 
     /* First own message soon after start (1 s + jitter). */
     app->next_own_ms = now_ms + 1000u + next_random(app) % (app->cfg.jitter_ms + 1u);
+
+    /* First HELLO even sooner, so neighbors learn about us right after a
+     * boot. Random sequence start for the same reason as msg_id. */
+    neighbor_init(&app->neighbors, app->cfg.neighbor_timeout_ms);
+    app->hello_seq = (uint16_t)next_random(app);
+    app->next_hello_ms = now_ms + 500u + next_random(app) % (app->cfg.jitter_ms + 1u);
 }
 
 void mesh_app_enable_security(mesh_app_t *app, const uint8_t key[SECURE_KEY_SIZE],
@@ -87,9 +95,34 @@ static mesh_app_slot_t *free_slot(mesh_app_t *app)
     return NULL;
 }
 
+/* A HELLO is one hop only: it updates the neighbor table and is never
+ * delivered, forwarded or put into the duplicate cache (it would push out
+ * entries of real messages). HELLOs are not encrypted, see security.md. */
+static mesh_app_rx_result_t handle_hello(mesh_app_t *app, mesh_app_rx_t *r,
+                                         int16_t rssi_dbm, int8_t snr_db, uint32_t now_ms)
+{
+    r->result = MESH_APP_RX_DROPPED;
+    if (r->pkt.src == app->node.addr) {
+        app->cnt.dropped_own++;          /* another node uses our address */
+        r->reason = MESH_DROP_OWN;
+        return r->result;
+    }
+    r->neighbor = neighbor_on_hello(&app->neighbors, r->pkt.src, r->pkt.msg_id,
+                                    rssi_dbm, snr_db, now_ms);
+    if (r->neighbor == NEIGHBOR_ERR_ARGS) {
+        r->reason = MESH_DROP_INVALID;   /* src 0x0000 or broadcast */
+        return r->result;
+    }
+    app->cnt.hello_rx++;
+    r->hello = 1;
+    r->text_len = 0;
+    r->result = MESH_APP_RX_HANDLED;
+    return r->result;
+}
+
 mesh_app_rx_result_t mesh_app_on_frame(mesh_app_t *app, const uint8_t *frame,
-                                       uint8_t len, uint32_t now_ms,
-                                       mesh_app_rx_t *out)
+                                       uint8_t len, int16_t rssi_dbm, int8_t snr_db,
+                                       uint32_t now_ms, mesh_app_rx_t *out)
 {
     mesh_app_rx_t local;
     mesh_app_rx_t *r = (out != NULL) ? out : &local;
@@ -109,6 +142,10 @@ mesh_app_rx_result_t mesh_app_on_frame(mesh_app_t *app, const uint8_t *frame,
     app->cnt.rx_frames++;
     r->text = r->pkt.payload;
     r->text_len = r->pkt.len;
+
+    if (r->pkt.type == MESH_TYPE_HELLO) {
+        return handle_hello(app, r, rssi_dbm, snr_db, now_ms);
+    }
 
     /* Security first: a frame that is not authentic must not even enter
      * the duplicate cache, or forged frames could block real ones. */
@@ -191,14 +228,9 @@ static int duty_allows(mesh_app_t *app, uint32_t now_ms, uint8_t len)
     return 0;
 }
 
-int mesh_app_poll(mesh_app_t *app, uint32_t now_ms, uint8_t *frame,
-                  uint8_t *len, mesh_app_tx_kind_t *kind)
+/* The earliest forward that is due, if the duty cycle allows it. */
+static int poll_forward(mesh_app_t *app, uint32_t now_ms, uint8_t *frame, uint8_t *len)
 {
-    if (app == NULL || frame == NULL || len == NULL || kind == NULL) {
-        return 0;
-    }
-
-    /* 1. Forwards first: the earliest one that is due. */
     mesh_app_slot_t *best = NULL;
     for (uint32_t i = 0; i < MESH_APP_QUEUE_SIZE; i++) {
         mesh_app_slot_t *s = &app->queue[i];
@@ -207,19 +239,76 @@ int mesh_app_poll(mesh_app_t *app, uint32_t now_ms, uint8_t *frame,
             best = s;
         }
     }
-    if (best != NULL) {
-        if (!duty_allows(app, now_ms, best->len)) {
-            return 0;
-        }
-        memcpy(frame, best->frame, best->len);
-        *len = best->len;
+    if (best == NULL || !duty_allows(app, now_ms, best->len)) {
+        return 0;
+    }
+    memcpy(frame, best->frame, best->len);
+    *len = best->len;
+    best->used = 0;
+    app->cnt.forwarded++;
+    return 1;
+}
+
+/* A HELLO: broadcast, ttl 1 (never forwarded), no payload; msg_id is the
+ * HELLO sequence number, so receivers can count lost HELLOs. */
+static int poll_hello(mesh_app_t *app, uint32_t now_ms, uint8_t *frame, uint8_t *len)
+{
+    if (app->cfg.hello_period_ms == 0u || !time_reached(now_ms, app->next_hello_ms)) {
+        return 0;
+    }
+    if (!duty_allows(app, now_ms, MESH_HEADER_SIZE + MESH_CRC_SIZE)) {
+        return 0;
+    }
+    mesh_packet_t *pkt = &app->work;
+    memset(pkt, 0, sizeof(*pkt));
+    pkt->version = MESH_PROTOCOL_VERSION;
+    pkt->type = MESH_TYPE_HELLO;
+    pkt->src = app->node.addr;
+    pkt->dst = MESH_ADDR_BROADCAST;
+    pkt->msg_id = app->hello_seq;
+    pkt->ttl = 1u;
+    pkt->len = 0u;
+    int n = mesh_packet_serialize(pkt, frame, MESH_MAX_FRAME_SIZE);
+    if (n <= 0) {
+        return 0;
+    }
+    *len = (uint8_t)n;
+    app->hello_seq++;
+    app->cnt.hello_sent++;
+    app->next_hello_ms = now_ms + app->cfg.hello_period_ms +
+                         next_random(app) % (app->cfg.jitter_ms + 1u);
+    return 1;
+}
+
+static int poll_own(mesh_app_t *app, uint32_t now_ms, uint8_t *frame, uint8_t *len);
+
+int mesh_app_poll(mesh_app_t *app, uint32_t now_ms, uint8_t *frame,
+                  uint8_t *len, mesh_app_tx_kind_t *kind)
+{
+    if (app == NULL || frame == NULL || len == NULL || kind == NULL) {
+        return 0;
+    }
+    app->cnt.neighbors_lost += neighbor_expire(&app->neighbors, now_ms);
+
+    /* Forwards first: other nodes' messages are already on their way. */
+    if (poll_forward(app, now_ms, frame, len)) {
         *kind = MESH_APP_TX_FORWARD;
-        best->used = 0;
-        app->cnt.forwarded++;
         return 1;
     }
+    if (poll_own(app, now_ms, frame, len)) {
+        *kind = MESH_APP_TX_OWN;
+        return 1;
+    }
+    if (poll_hello(app, now_ms, frame, len)) {
+        *kind = MESH_APP_TX_HELLO;
+        return 1;
+    }
+    return 0;
+}
 
-    /* 2. Our own periodic message. */
+/* Our own periodic message ("msg N"), encrypted if security is on. */
+static int poll_own(mesh_app_t *app, uint32_t now_ms, uint8_t *frame, uint8_t *len)
+{
     if (!time_reached(now_ms, app->next_own_ms)) {
         return 0;
     }
@@ -254,7 +343,6 @@ int mesh_app_poll(mesh_app_t *app, uint32_t now_ms, uint8_t *frame,
         return 0;
     }
     *len = (uint8_t)n;
-    *kind = MESH_APP_TX_OWN;
     app->own_counter++;
     app->cnt.own_sent++;
     app->next_own_ms = now_ms + app->cfg.period_ms +

@@ -6,8 +6,8 @@ cd "$(dirname "$0")/.." || exit 1
 
 CC=${CC:-gcc}
 CFLAGS="-std=c11 -Wall -Wextra -Werror -Icore -Iradio"
-CORE="core/crc16.c core/packet.c core/dedup.c core/mesh.c core/link_stats.c core/airtime.c core/duty_cycle.c core/mesh_app.c core/aes128.c core/ccm.c core/replay.c core/secure.c radio/sx1276.c"
-TESTS="test_packet test_crc16 test_packet_edge test_mesh test_sx1276_regs test_sx1276 test_link_stats test_mesh_app test_crypto test_secure"
+CORE="core/crc16.c core/packet.c core/dedup.c core/mesh.c core/link_stats.c core/airtime.c core/duty_cycle.c core/mesh_app.c core/aes128.c core/ccm.c core/replay.c core/secure.c core/neighbor.c radio/sx1276.c"
+TESTS="test_packet test_crc16 test_packet_edge test_mesh test_sx1276_regs test_sx1276 test_link_stats test_mesh_app test_crypto test_secure test_neighbor"
 OUT=${TMPDIR:-/tmp}/lora-mesh-tests
 mkdir -p "$OUT"
 

@@ -18,6 +18,7 @@ Status: AES-128-CCM encryption with replay protection is implemented in `core/` 
 - **Traffic analysis and direction finding**: the header (sender, destination, msg_id, size) is in clear, and every transmission can be detected and located. Mitigations are operational: short and rare transmissions, low power.
 - **Jamming**: encryption does not help. See the link statistics (PDR, CRC errors, noise floor) for detecting it.
 - **TTL is not authenticated**: relays must change it. An attacker can lower it (messages stop early) or raise it (extra hops); both are bounded by duplicate detection.
+- **HELLO frames are not authenticated**: they are sent in clear, so nodes find each other even before keys match, and they cost no encryption counters. An attacker can fake a neighbor or inflate its link quality in the neighbor table. Today the table is only reported, not used for forwarding, so this does not redirect traffic; before routing decisions use it, HELLOs must be sealed like SECURE_DATA.
 - **One shared network key**: a captured node exposes the key for the whole network, and nodes cannot be revoked one by one. A product would use per-node keys and key rotation.
 - **Replay table size**: 16 senders. If more than 16 senders are active, the least recently used one is forgotten and one of its old frames could be accepted once more.
 - **Educational AES**: written from FIPS-197 and checked against the official vectors, but not hardened (table look-ups are not constant-time). A product would use a vetted library (mbedTLS) or the AES hardware of STM32L4/WL.

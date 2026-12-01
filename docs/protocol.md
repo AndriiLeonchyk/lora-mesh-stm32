@@ -1,6 +1,6 @@
 # Mesh protocol (v2)
 
-Status: frame format, deduplication, forwarding, duty-cycle limiting and AES-CCM encryption with replay protection are implemented and unit-tested on a PC (`core/`). The mesh node firmware runs on two boards (plain DATA verified on hardware; encrypted frames verified in host tests). HELLO and ACK are not implemented yet.
+Status: frame format, deduplication, forwarding, duty-cycle limiting, AES-CCM encryption with replay protection, and HELLO with a neighbor table are implemented and unit-tested on a PC (`core/`). The mesh node firmware runs on two boards (plain DATA verified on hardware; encrypted frames and HELLO verified in host tests). ACK is not implemented yet.
 
 Radio settings: 868.1 MHz, SF7, BW 125 kHz, CR 4/5, 8-symbol preamble, explicit header, hardware payload CRC, private sync word 0x12.
 
@@ -48,6 +48,25 @@ The random backoff reduces collisions when several nodes receive the same frame 
 
 Each node periodically broadcasts a HELLO frame with `ttl` = 1 (not forwarded). Receivers record the sender in a neighbor table together with RSSI and a last-seen timestamp.
 
+Frame: type 0x03, `dst` = 0xFFFF, `ttl` = 1, `len` = 0 (12 bytes on air, ~41 ms at SF7). `msg_id` is the sender's **HELLO sequence number**: it starts at a random value after boot and grows by one with every HELLO. No format change, so the version stays 2.
+
+Sending (`core/mesh_app.c`):
+- The first HELLO goes out 0.5 s + 0..`jitter` after boot, so neighbors learn about a node quickly; then every `hello_period_ms` (default 30 s) + 0..2 s of jitter.
+- Priority is the lowest: forwards, then own messages, then HELLO. HELLOs share the 1 % duty-cycle budget (30 s period = 0.14 % of airtime).
+- `hello_period_ms` = 0 switches HELLO off.
+
+Receiving:
+- A HELLO is handled before everything else: it is never delivered, never forwarded and **not** put into the duplicate cache (it would push out entries of real messages).
+- A HELLO with the node's own address as `src` is dropped as `MESH_DROP_OWN` (another node uses the same address).
+- HELLOs are not encrypted, also when encryption is on. See [`security.md`](security.md).
+
+Neighbor table (`core/neighbor.c`):
+- Up to 8 neighbors (`NEIGHBOR_MAX`): address, RSSI and SNR of the last HELLO, first and last seen time, HELLOs heard and missed.
+- **Missed HELLOs** come from gaps in the sequence numbers (with wrap-around 65535 → 0). A jump of more than 16 or a step back means the neighbor rebooted with a new random start; it is not counted as loss. Link quality = heard / (heard + missed). This measures the link from the neighbor to us; the other direction is measured by the neighbor.
+- The same sequence number twice (`NEIGHBOR_REPEATED`) refreshes the signal values but is not counted.
+- A neighbor not heard for `neighbor_timeout_ms` (default 100 s, about 3 missed HELLOs) is removed. When the table is full, the neighbor heard longest ago is replaced.
+- The table is reported in the firmware log (`NEIGHBORS ...` after the `NODE` line). Forwarding does not use it yet; it is the basis for smarter flooding or routing later.
+
 ## Encrypted frames (SECURE_DATA, v2)
 
 Version history: v1 had DATA, ACK and HELLO. v2 added type 0x04 SECURE_DATA; a v1 node rejects v2 frames by version, so all nodes must run the same version.
@@ -79,5 +98,6 @@ Relays hold the network key, so they forward only authentic frames. Limitations 
 ## Open questions
 
 - Retransmission and ACK strategy for unicast messages
+- Authenticated HELLO, and using the neighbor table for forwarding decisions
 - Seen-cache size for the real traffic level
 - Persistent boot counter also for `msg_id` (the encryption counter already uses one)

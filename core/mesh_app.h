@@ -9,7 +9,9 @@
  *   - checks every received frame and decides: deliver / forward / drop;
  *   - delays each forward by a random backoff, so that neighbors that
  *     heard the same packet do not retransmit at the same time;
- *   - never transmits beyond the 1 % duty-cycle budget.
+ *   - never transmits beyond the 1 % duty-cycle budget;
+ *   - broadcasts a one-hop HELLO every hello_period_ms and keeps a table of
+ *     the neighbors it hears (see neighbor.h).
  *
  * With a network key (mesh_app_enable_security), own messages are sent as
  * encrypted SECURE_DATA frames, and only frames with a valid tag and a
@@ -25,6 +27,7 @@
 #include "airtime.h"
 #include "duty_cycle.h"
 #include "mesh.h"
+#include "neighbor.h"
 #include "packet.h"
 #include "replay.h"
 #include "secure.h"
@@ -41,9 +44,12 @@ typedef struct {
     uint16_t duty_permille;    /* 10 = 1 % */
     uint32_t duty_cap_us;      /* largest burst of airtime */
     lora_params_t radio;       /* for the time-on-air calculation */
+    uint32_t hello_period_ms;  /* HELLO period (+ jitter); 0 = no HELLO */
+    uint32_t neighbor_timeout_ms; /* forget a neighbor silent this long */
 } mesh_app_config_t;
 
-/* period 10 s + 0..2 s, backoff 50..300 ms, TTL 3, 1 % with a 2 s burst. */
+/* period 10 s + 0..2 s, backoff 50..300 ms, TTL 3, 1 % with a 2 s burst,
+ * HELLO every 30 s + 0..2 s, neighbor forgotten after 100 s (~3 HELLOs lost). */
 mesh_app_config_t mesh_app_default_config(void);
 
 typedef struct {
@@ -68,6 +74,9 @@ typedef struct {
     uint32_t dropped_replay;   /* valid frame received again later */
     uint32_t dropped_plain;    /* unencrypted DATA while security is on */
     uint32_t seal_failed;      /* own message not sent: counters used up */
+    uint32_t hello_sent;       /* HELLO frames transmitted */
+    uint32_t hello_rx;         /* HELLO frames received from neighbors */
+    uint32_t neighbors_lost;   /* neighbors removed after the timeout */
 } mesh_app_counters_t;
 
 typedef struct {
@@ -76,6 +85,9 @@ typedef struct {
     duty_cycle_t      duty;
     mesh_app_slot_t   queue[MESH_APP_QUEUE_SIZE];
     uint32_t          next_own_ms;
+    uint32_t          next_hello_ms;
+    uint16_t          hello_seq;   /* msg_id of the next HELLO */
+    neighbor_table_t  neighbors;
     uint32_t          own_counter;
     uint32_t          rng;     /* xorshift32 state, never 0 */
     uint8_t           duty_waiting;
@@ -91,7 +103,8 @@ typedef struct {
 typedef enum {
     MESH_APP_RX_INVALID = 0,   /* bad CRC / not our format: ignored */
     MESH_APP_RX_DROPPED,       /* valid, but own / duplicate / TTL expired */
-    MESH_APP_RX_HANDLED        /* delivered and/or queued for forwarding */
+    MESH_APP_RX_HANDLED        /* delivered and/or queued for forwarding,
+                                  or a HELLO recorded in the neighbor table */
 } mesh_app_rx_result_t;
 
 /* Drops decided by the security layer (the mesh core has its own reasons). */
@@ -113,12 +126,15 @@ typedef struct {
     uint32_t             counter;   /* sender's counter (secure frames) */
     const uint8_t       *text;      /* message text: decrypted, or the plain payload */
     uint8_t              text_len;
+    uint8_t              hello;     /* 1 if the frame was a neighbor's HELLO */
+    neighbor_result_t    neighbor;  /* for a HELLO: new / updated / repeated */
     mesh_packet_t        pkt;       /* the received packet (if valid) */
 } mesh_app_rx_t;
 
 typedef enum {
     MESH_APP_TX_OWN = 1,
-    MESH_APP_TX_FORWARD = 2
+    MESH_APP_TX_FORWARD = 2,
+    MESH_APP_TX_HELLO = 3
 } mesh_app_tx_kind_t;
 
 /* seed: any value that differs between boots (chip ID, radio noise,
@@ -136,15 +152,18 @@ void mesh_app_enable_security(mesh_app_t *app, const uint8_t key[SECURE_KEY_SIZE
 uint32_t mesh_app_counters_left(const mesh_app_t *app);
 void mesh_app_set_counter_range(mesh_app_t *app, uint32_t first_counter, uint32_t last_counter);
 
-/* Handles a frame received from the radio (raw bytes). */
+/* Handles a frame received from the radio (raw bytes). rssi_dbm / snr_db
+ * are the packet's signal values from the radio (NEIGHBOR_RSSI_UNKNOWN and
+ * 0 if not known); they are stored in the neighbor table for HELLOs. */
 mesh_app_rx_result_t mesh_app_on_frame(mesh_app_t *app, const uint8_t *frame,
-                                       uint8_t len, uint32_t now_ms,
-                                       mesh_app_rx_t *out);
+                                       uint8_t len, int16_t rssi_dbm, int8_t snr_db,
+                                       uint32_t now_ms, mesh_app_rx_t *out);
 
 /* Asks for the next frame to transmit now. Returns 1 and fills frame /
  * len / kind if something is due and the duty-cycle budget allows it
  * (the budget is spent); returns 0 otherwise. frame must hold
- * MESH_MAX_FRAME_SIZE bytes. Forwards go before own messages. */
+ * MESH_MAX_FRAME_SIZE bytes. Order: forwards, own message, HELLO.
+ * Also removes neighbors that timed out. */
 int mesh_app_poll(mesh_app_t *app, uint32_t now_ms, uint8_t *frame,
                   uint8_t *len, mesh_app_tx_kind_t *kind);
 

@@ -106,6 +106,7 @@ static void test_own_message_schedule(void)
 {
     mesh_app_t app;
     mesh_app_config_t cfg = mesh_app_default_config();
+    cfg.hello_period_ms = 0u;                     /* only own messages here */
     mesh_app_init(&app, 0x1A2B, 12345u, &cfg, 0);
 
     uint8_t frame[MESH_MAX_FRAME_SIZE];
@@ -139,7 +140,7 @@ static void test_invalid_and_argument_checks(void)
     mesh_app_rx_t rx;
 
     const uint8_t junk[] = { 1, 2, 3 };
-    CHECK(mesh_app_on_frame(&app, junk, sizeof(junk), 0, &rx) == MESH_APP_RX_INVALID);
+    CHECK(mesh_app_on_frame(&app, junk, sizeof(junk), 0, 0, 0, &rx) == MESH_APP_RX_INVALID);
     CHECK(rx.parse_status == MESH_ERR_TOO_SHORT);
 
     /* A valid frame with one corrupted byte. */
@@ -150,11 +151,11 @@ static void test_invalid_and_argument_checks(void)
     mesh_app_tx_kind_t kind;
     CHECK(mesh_app_poll(&other, 5000, frame, &len, &kind) == 1);
     frame[MESH_HEADER_SIZE] ^= 0x01;
-    CHECK(mesh_app_on_frame(&app, frame, len, 0, &rx) == MESH_APP_RX_INVALID);
+    CHECK(mesh_app_on_frame(&app, frame, len, 0, 0, 0, &rx) == MESH_APP_RX_INVALID);
     CHECK(rx.parse_status == MESH_ERR_CRC);
     CHECK(app.cnt.rx_invalid == 2);
 
-    CHECK(mesh_app_on_frame(&app, NULL, 5, 0, &rx) == MESH_APP_RX_INVALID);
+    CHECK(mesh_app_on_frame(&app, NULL, 5, 0, 0, 0, &rx) == MESH_APP_RX_INVALID);
     CHECK(mesh_app_poll(&app, 0, NULL, &len, &kind) == 0);
 }
 
@@ -178,7 +179,7 @@ static void test_forward_backoff_and_queue(void)
 
     mesh_app_rx_t rx;
     for (int i = 0; i < 5; i++) {
-        CHECK(mesh_app_on_frame(&relay, frames[i], lens[i], 0, &rx) == MESH_APP_RX_HANDLED);
+        CHECK(mesh_app_on_frame(&relay, frames[i], lens[i], 0, 0, 0, &rx) == MESH_APP_RX_HANDLED);
         CHECK(rx.actions == (MESH_ACTION_DELIVER | MESH_ACTION_FORWARD));
     }
     CHECK(mesh_app_queued(&relay) == MESH_APP_QUEUE_SIZE);
@@ -213,6 +214,7 @@ static void test_duty_cycle_holds_frames_back(void)
     cfg.duty_cap_us = frame_air;                  /* budget for exactly one frame */
     cfg.period_ms = 100u;                         /* wants to send far too often */
     cfg.jitter_ms = 0u;
+    cfg.hello_period_ms = 0u;
 
     mesh_app_t app;
     mesh_app_init(&app, 0x0042, 3u, &cfg, 0);
@@ -273,7 +275,7 @@ static void net_run(net_t *n, uint32_t duration_ms)
                     continue;
                 }
                 mesh_app_rx_t rx;
-                mesh_app_on_frame(&n->node[j], frame, len, t, &rx);
+                mesh_app_on_frame(&n->node[j], frame, len, 0, 0, t, &rx);
                 if (rx.actions & MESH_ACTION_DELIVER) {
                     int src = index_of(n, rx.pkt.src);
                     if (src >= 0) {

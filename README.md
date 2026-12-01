@@ -52,6 +52,7 @@ core/              mesh logic in portable C, no hardware dependency
   ccm.c/.h         AES-CCM: encryption + authentication tag
   secure.c/.h      encrypted mesh payload (counter | ciphertext | tag)
   replay.c/.h      replay protection, sliding window per sender
+  neighbor.c/.h    neighbor table from HELLO frames: RSSI/SNR, link quality, timeout
 radio/             SX1276 (RFM95W) driver, no MCU dependency
   sx1276_regs.h    register map
   sx1276.c/.h      register access, reset, LoRa configuration, TX/RX
@@ -166,8 +167,9 @@ Host unit tests, run on a PC:
 - `tests/test_crypto.c`: AES-128 against FIPS-197 and SP 800-38A vectors, key expansion, AES-CCM against RFC 3610 vector #1 and vectors cross-checked with Python `cryptography` (no header, header only, multi-block, 300-byte header, tags of 4/8/16 bytes), every single-bit change of payload, header or tag rejected with the output wiped, wrong key and wrong nonce rejected, in-place operation, argument checks
 - `tests/test_secure.c`: replay window (late, duplicate, too old, eviction), seal/open round trip through the frame format, TTL change accepted while any other header change, counter, ciphertext or tag change is rejected, wrong key, nonce differs between senders, counter range exhaustion, and secure mesh nodes: delivery and forward through a relay, an outsider with another key or no encryption cannot read or inject (and is not forwarded), a recorded frame sent again after it left the duplicate cache is rejected
 - `tests/test_link_stats.c`: delivery ratio with late start, gaps, rounding, duplicates, transmitter restart, RSSI/SNR/noise averages and report text, small buffers, parsing of `ping N`
+- `tests/test_neighbor.c`: neighbor table (new / updated / repeated HELLO, lost HELLOs from sequence gaps with wrap-around, reboot not counted as loss, timeout across the tick wrap, full table replaces the oldest, argument checks) and HELLO in the node: frame format and schedule, switched off, one hop only and kept out of the duplicate cache, sent in clear with encryption on, and an A - B - C network where A and C see only B, and B forgets C after it is switched off
 
-All ten suites pass. On hardware, two nodes exchange packets: the transmitter sends a ping every 5 s and the receiver logs every one over UART. First measurement (boards on one desk, 10 dBm): RSSI -26 to -37 dBm, SNR 8-9 dB; measured airtime of a 6-byte ping: 36 ms, as `tools/lora_airtime.py` predicts. Bring-up problems and fixes are logged in [`docs/hardware.md`](docs/hardware.md).
+All eleven suites pass. On hardware, two nodes exchange packets: the transmitter sends a ping every 5 s and the receiver logs every one over UART. First measurement (boards on one desk, 10 dBm): RSSI -26 to -37 dBm, SNR 8-9 dB; measured airtime of a 6-byte ping: 36 ms, as `tools/lora_airtime.py` predicts. Bring-up problems and fixes are logged in [`docs/hardware.md`](docs/hardware.md).
 
 ## Roadmap
 - [x] Packet format with CRC16
@@ -182,7 +184,7 @@ All ten suites pass. On hardware, two nodes exchange packets: the transmitter se
 - [x] LoRa TX/RX with the DIO0 interrupt (driver and host tests)
 - [x] Two-node ping test on hardware
 - [ ] Two-node LoRa link on real hardware, range and RSSI measurements
-- [ ] HELLO frames and neighbor table
+- [x] HELLO frames and neighbor table (host-tested; firmware prints the table)
 - [x] AES-128 and AES-CCM with official test vectors
 - [x] Encrypted packet format (protocol v2) and replay protection, host-tested
 - [ ] Encrypted mesh verified over the air on the two boards

@@ -58,6 +58,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/ccm.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/replay.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/secure.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/neighbor.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../port/boot_counter.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../port/sx1276_port.c
 )
