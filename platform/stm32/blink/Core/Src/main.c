@@ -414,11 +414,9 @@ static void mesh_report(void)
 /* Gives the node a fresh range of 65536 encryption counters, based on the
  * boot counter in flash: boot N uses N << 16 .. (N << 16) | 0xFFFF. A
  * nonce is therefore never reused, even after a reset. */
-static int mesh_new_counter_range(void)
+static int mesh_use_counter_range(int rc, uint32_t boot)
 {
   static char line[96];
-  uint32_t boot = 0;
-  int rc = boot_counter_next(&boot);
   if (rc != BOOT_COUNTER_OK) {
     snprintf(line, sizeof(line), "Boot counter error %d: encryption disabled\r\n", rc);
     log_line(line);
@@ -445,6 +443,13 @@ static int mesh_new_counter_range(void)
   );
   log_line(line);
   return 1;
+}
+
+static int mesh_new_counter_range(void)
+{
+  uint32_t boot = 0;
+  int rc = boot_counter_next(&boot);
+  return mesh_use_counter_range(rc, boot);
 }
 #endif
 
@@ -549,12 +554,20 @@ int main(void)
     sx1276_start_rx(&radio);
     mesh_app_config_t mesh_cfg = mesh_app_default_config();
     uint16_t addr = mesh_app_addr_from_uid(HAL_GetUIDw0(), HAL_GetUIDw1(), HAL_GetUIDw2());
-    mesh_app_init(&app, addr, make_seed(), &mesh_cfg, HAL_GetTick());
+    /* The boot counter makes the seed differ after every reset. Radio noise
+     * alone read the same each time on the boards: the first msg_id (and
+     * HELLO number) repeated, and neighbors dropped new messages as
+     * duplicates of old ones. */
+    uint32_t boot = 0;
+    int boot_rc = boot_counter_next(&boot);
+    mesh_app_init(&app, addr, make_seed() ^ (boot * 0x9E3779B1u), &mesh_cfg, HAL_GetTick());
     snprintf(msg, sizeof(msg), "Mesh node %04X, first msg_id %u\r\n",
              (unsigned)addr, (unsigned)app.node.next_msg_id);
     log_line(msg);
 #if MESH_ENCRYPT
-    mesh_new_counter_range();
+    mesh_use_counter_range(boot_rc, boot);
+#else
+    (void)boot_rc;
 #endif
 #elif RADIO_ROLE_TX
     log_line("Role: transmitter\r\n");
