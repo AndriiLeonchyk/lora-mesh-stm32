@@ -302,6 +302,38 @@ static void mesh_radio_event(void)
 }
 
 /* Starts the next transmission if the mesh logic has one due. */
+/* Called when the radio did not behave (no TxDone, SPI error). Reads
+ * RegOpMode to tell why, and configures the module again if it lost its
+ * LoRa settings:
+ *   0x00 or 0xFF  no SPI answer (contact, power of the module)
+ *   bit 7 = 0     module was reset (e.g. supply dip): back in FSK mode
+ *   0x81 / 0x85   LoRa standby / RX: TxDone was sent but not seen (DIO0)
+ * The re-init takes about 20 ms with blocking delays; it only runs after
+ * a failure, never in normal operation. */
+static void radio_check(const char *what)
+{
+  static char line[96];
+  static uint32_t reinits;
+  uint8_t op = 0;
+  int rc = sx1276_read_reg(&radio, SX1276_REG_OP_MODE, &op);
+  int lost = (rc != SX1276_OK) || op == 0x00u || op == 0xFFu ||
+             (op & SX1276_MODE_LONG_RANGE) == 0u;
+
+  snprintf(line, sizeof(line), "%s (RegOpMode 0x%02X)%s\r\n", what, (unsigned)op,
+           lost ? ": module lost its settings" : "");
+  log_line(line);
+
+  if (lost) {
+    sx1276_config_t cfg = sx1276_default_config();
+    int st = sx1276_init(&radio, sx1276_port_hal(), &cfg);
+    reinits++;
+    snprintf(line, sizeof(line), "Radio re-init #%lu: status %d, RegVersion 0x%02X\r\n",
+             (unsigned long)reinits, st, (unsigned)radio.version);
+    log_line(line);
+  }
+  sx1276_start_rx(&radio);
+}
+
 static void mesh_try_send(uint32_t now)
 {
   static uint8_t frame[MESH_MAX_FRAME_SIZE];
@@ -313,8 +345,7 @@ static void mesh_try_send(uint32_t now)
     return;
   }
   if (sx1276_send(&radio, frame, len) != SX1276_OK) {
-    log_line("TX: send failed\r\n");
-    sx1276_start_rx(&radio);
+    radio_check("TX: send failed");
     return;
   }
   tx_busy = 1;
@@ -407,8 +438,7 @@ static void mesh_loop(void)
   }
   if (tx_busy && now - tx_started_ms > TX_TIMEOUT_MS) {
     tx_busy = 0;                   /* TxDone missed: do not get stuck */
-    log_line("TX timeout\r\n");
-    sx1276_start_rx(&radio);
+    radio_check("TX timeout");
   }
 #if MESH_ENCRYPT
   if (app.secure_on && mesh_app_counters_left(&app) == 0u) {
@@ -423,6 +453,26 @@ static void mesh_loop(void)
   }
 }
 #endif /* APP_MESH */
+
+/* Prints why the MCU started, then clears the flags so that the next reset
+ * shows its own cause. On STM32F1 every reset also pulls NRST low, so:
+ *   POWER (+PIN)  supply was off or dropped below ~1.9 V (power-on/down)
+ *   PIN only      external reset: RESET button, ST-Link RST wire or noise
+ *                 on the NRST line
+ *   IWDG / WWDG   a watchdog fired; SOFTWARE: NVIC_SystemReset() */
+static void log_reset_cause(void)
+{
+  char line[96];
+  snprintf(line, sizeof(line), "Reset cause:%s%s%s%s%s%s\r\n",
+           __HAL_RCC_GET_FLAG(RCC_FLAG_PORRST)  ? " POWER" : "",
+           __HAL_RCC_GET_FLAG(RCC_FLAG_PINRST)  ? " PIN" : "",
+           __HAL_RCC_GET_FLAG(RCC_FLAG_SFTRST)  ? " SOFTWARE" : "",
+           __HAL_RCC_GET_FLAG(RCC_FLAG_IWDGRST) ? " IWDG" : "",
+           __HAL_RCC_GET_FLAG(RCC_FLAG_WWDGRST) ? " WWDG" : "",
+           __HAL_RCC_GET_FLAG(RCC_FLAG_LPWRRST) ? " LOW-POWER" : "");
+  log_line(line);
+  __HAL_RCC_CLEAR_RESET_FLAGS();
+}
 
 /* USER CODE END 0 */
 
@@ -458,6 +508,7 @@ int main(void)
   MX_SPI1_Init();
   MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
+  log_reset_cause();
   /* Reset the SX1276, check RegVersion == 0x12 and configure LoRa
    * (868.1 MHz, SF7, 10 dBm). */
   sx1276_config_t radio_cfg = sx1276_default_config();
