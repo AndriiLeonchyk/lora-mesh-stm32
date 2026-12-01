@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Andrii Leonchyk */
 #ifndef MESH_APP_H
 #define MESH_APP_H
 
@@ -162,8 +164,9 @@ mesh_app_rx_result_t mesh_app_on_frame(mesh_app_t *app, const uint8_t *frame,
 /* Asks for the next frame to transmit now. Returns 1 and fills frame /
  * len / kind if something is due and the duty-cycle budget allows it
  * (the budget is spent); returns 0 otherwise. frame must hold
- * MESH_MAX_FRAME_SIZE bytes. Order: forwards, own message, HELLO.
- * Also removes neighbors that timed out. */
+ * MESH_MAX_FRAME_SIZE bytes. Order: forwards, own message, HELLO. A frame
+ * that is due but waits for duty-cycle budget is not overtaken by a less
+ * urgent one. Also removes neighbors that timed out. */
 int mesh_app_poll(mesh_app_t *app, uint32_t now_ms, uint8_t *frame,
                   uint8_t *len, mesh_app_tx_kind_t *kind);
 

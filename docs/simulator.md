@@ -52,6 +52,16 @@ The output shows per node: own messages, forwards, HELLOs, frames received, lost
 | dense, 60 s | 69.6 % / 55.0 % | 62.7 % / 43.0 % |
 
 Better in most cases, worse in the dense network with rare messages, and single runs vary by several percent, so one seed is not enough to compare settings. A wider backoff alone does not fix collisions; listen-before-talk is the next step.
+
+**Priority fix (2 Dec).** The numbers above were measured while a forward that waited for duty-cycle budget could be overtaken by the node's own message or HELLO (a regression from the HELLO change). After the fix, a due frame keeps its turn. Same check (5 seeds, 1200 s, TTL 6), with the fix; the 60 s rows do not change, because at that traffic no node waits for the duty cycle:
+
+| Scenario, message period | 50..300 ms | 50..1000 ms |
+|---|---|---|
+| ring, 10 s | 90.6 % / 68.9 % | 93.3 % / 79.3 % |
+| line, 10 s | 85.3 % / 69.2 % | 91.7 % / 80.4 % |
+| dense, 10 s | 65.1 % / 27.8 % | 74.7 % / 46.1 % |
+
+The 50..1000 ms default is still the better choice. Test: `test_blocked_forward_keeps_its_turn` in `tests/test_mesh_app.c`.
 5. **Hidden nodes.** In `hidden`, A and C cannot hear each other and collide at B (26 collisions in 10 min); delivery still ~95 % because traffic is light.
 6. **Link loss compounds per hop.** With 10 % random loss per link (`line 600 1 100 30 4`), delivery over 4 hops drops to 30-55 % (both ends of the line). Flooding has no retransmission: this is what ACK and retries are for.
 

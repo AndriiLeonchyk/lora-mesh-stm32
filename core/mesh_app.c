@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Andrii Leonchyk */
 #include "mesh_app.h"
 
 #include <stddef.h>
@@ -228,6 +230,11 @@ static int duty_allows(mesh_app_t *app, uint32_t now_ms, uint8_t len)
     return 0;
 }
 
+/* Results of the poll_* helpers. BLOCKED: a frame is due but the duty-cycle
+ * budget does not allow it yet. The poll then stops, so that a less urgent
+ * (often shorter) frame cannot overtake it and spend the budget first. */
+enum { POLL_NOTHING = 0, POLL_SENT = 1, POLL_BLOCKED = -1 };
+
 /* The earliest forward that is due, if the duty cycle allows it. */
 static int poll_forward(mesh_app_t *app, uint32_t now_ms, uint8_t *frame, uint8_t *len)
 {
@@ -239,14 +246,17 @@ static int poll_forward(mesh_app_t *app, uint32_t now_ms, uint8_t *frame, uint8_
             best = s;
         }
     }
-    if (best == NULL || !duty_allows(app, now_ms, best->len)) {
-        return 0;
+    if (best == NULL) {
+        return POLL_NOTHING;
+    }
+    if (!duty_allows(app, now_ms, best->len)) {
+        return POLL_BLOCKED;
     }
     memcpy(frame, best->frame, best->len);
     *len = best->len;
     best->used = 0;
     app->cnt.forwarded++;
-    return 1;
+    return POLL_SENT;
 }
 
 /* A HELLO: broadcast, ttl 1 (never forwarded), no payload; msg_id is the
@@ -257,7 +267,7 @@ static int poll_hello(mesh_app_t *app, uint32_t now_ms, uint8_t *frame, uint8_t 
         return 0;
     }
     if (!duty_allows(app, now_ms, MESH_HEADER_SIZE + MESH_CRC_SIZE)) {
-        return 0;
+        return POLL_BLOCKED;
     }
     mesh_packet_t *pkt = &app->work;
     memset(pkt, 0, sizeof(*pkt));
@@ -290,16 +300,19 @@ int mesh_app_poll(mesh_app_t *app, uint32_t now_ms, uint8_t *frame,
     }
     app->cnt.neighbors_lost += neighbor_expire(&app->neighbors, now_ms);
 
-    /* Forwards first: other nodes' messages are already on their way. */
-    if (poll_forward(app, now_ms, frame, len)) {
+    /* Forwards first: other nodes' messages are already on their way. A
+     * frame that is due but waits for duty-cycle budget keeps its turn. */
+    int rc = poll_forward(app, now_ms, frame, len);
+    if (rc != POLL_NOTHING) {
         *kind = MESH_APP_TX_FORWARD;
-        return 1;
+        return rc == POLL_SENT;
     }
-    if (poll_own(app, now_ms, frame, len)) {
+    rc = poll_own(app, now_ms, frame, len);
+    if (rc != POLL_NOTHING) {
         *kind = MESH_APP_TX_OWN;
-        return 1;
+        return rc == POLL_SENT;
     }
-    if (poll_hello(app, now_ms, frame, len)) {
+    if (poll_hello(app, now_ms, frame, len) == POLL_SENT) {
         *kind = MESH_APP_TX_HELLO;
         return 1;
     }
@@ -324,7 +337,7 @@ static int poll_own(mesh_app_t *app, uint32_t now_ms, uint8_t *frame, uint8_t *l
         return 0;
     }
     if (!duty_allows(app, now_ms, frame_len)) {
-        return 0;                          /* try again on a later poll */
+        return POLL_BLOCKED;               /* try again on a later poll */
     }
 
     mesh_packet_t *pkt = &app->work;
@@ -347,7 +360,7 @@ static int poll_own(mesh_app_t *app, uint32_t now_ms, uint8_t *frame, uint8_t *l
     app->cnt.own_sent++;
     app->next_own_ms = now_ms + app->cfg.period_ms +
                        next_random(app) % (app->cfg.jitter_ms + 1u);
-    return 1;
+    return POLL_SENT;
 }
 
 uint32_t mesh_app_queued(const mesh_app_t *app)

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Andrii Leonchyk */
 /* Host tests for the mesh node application: time on air, duty-cycle
  * limiter, node addresses and a small simulated network (A - B - C in a
  * line, A and C out of range of each other). */
@@ -236,6 +238,51 @@ static void test_duty_cycle_holds_frames_back(void)
     CHECK(mesh_app_poll(&app, first + wait_ms, frame, &len, &kind) == 1);
 }
 
+/* A forward that is due but does not fit the duty-cycle budget keeps its
+ * turn: the node's own message and HELLO (smaller, less urgent) must not
+ * go first and spend the budget. */
+static void test_blocked_forward_keeps_its_turn(void)
+{
+    mesh_app_config_t cfg = mesh_app_default_config();
+    mesh_app_t b;
+    mesh_app_init(&b, 0x00B0, 2u, &cfg, 0);
+
+    /* A long frame from A to forward... */
+    mesh_packet_t p;
+    memset(&p, 0, sizeof(p));
+    p.version = MESH_PROTOCOL_VERSION;
+    p.type = MESH_TYPE_DATA;
+    p.src = 0x00A0;
+    p.dst = MESH_ADDR_BROADCAST;
+    p.ttl = 3;
+    p.len = 200;
+    uint8_t frame[MESH_MAX_FRAME_SIZE];
+    int n = mesh_packet_serialize(&p, frame, sizeof(frame));
+    mesh_app_rx_t rx;
+    CHECK(mesh_app_on_frame(&b, frame, (uint8_t)n, -80, 7, 0, &rx) == MESH_APP_RX_HANDLED);
+    CHECK(rx.queued == 1);
+
+    /* ...while the own message and the HELLO are due too, and the budget
+     * is only enough for a short frame. */
+    uint32_t t = cfg.backoff_max_ms;
+    b.next_own_ms = t;
+    b.next_hello_ms = t;
+    b.duty.budget_us = lora_airtime_us(MESH_HEADER_SIZE + 5 + MESH_CRC_SIZE, &cfg.radio);
+    b.duty.last_ms = t;
+
+    uint8_t len;
+    mesh_app_tx_kind_t kind;
+    CHECK(mesh_app_poll(&b, t, frame, &len, &kind) == 0);
+    CHECK(b.cnt.forwarded == 0 && b.cnt.own_sent == 0 && b.cnt.hello_sent == 0);
+
+    /* When the budget has grown, the forward goes first. */
+    int sent = 0;
+    for (uint32_t now = t + 1u; now < t + 60000u && !sent; now++) {
+        sent = mesh_app_poll(&b, now, frame, &len, &kind);
+    }
+    CHECK(sent && kind == MESH_APP_TX_FORWARD);
+}
+
 /* ---------------- A small network ---------------- */
 
 #define NET_NODES 3
@@ -343,6 +390,7 @@ int main(void)
     test_invalid_and_argument_checks();
     test_forward_backoff_and_queue();
     test_duty_cycle_holds_frames_back();
+    test_blocked_forward_keeps_its_turn();
     test_line_network_a_b_c();
 
     if (failures == 0) {
