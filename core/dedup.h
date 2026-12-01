@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Andrii Leonchyk */
 #ifndef MESH_DEDUP_H
 #define MESH_DEDUP_H
 

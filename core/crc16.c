@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Andrii Leonchyk */
 #include "crc16.h"
 
 /* CRC16-CCITT (also called CRC-16/CCITT-FALSE):

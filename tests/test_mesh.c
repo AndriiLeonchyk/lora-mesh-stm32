@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Andrii Leonchyk */
 /* Unit tests for deduplication, forwarding decisions and backoff. Runs on a PC. */
 #include <stdio.h>
 #include <string.h>

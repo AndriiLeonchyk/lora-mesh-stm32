@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Andrii Leonchyk
 """LoRa time-on-air calculator.
 
 Uses the formula from the Semtech SX1276/77/78/79 datasheet

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Andrii Leonchyk */
 #ifndef SX1276_REGS_H
 #define SX1276_REGS_H
 

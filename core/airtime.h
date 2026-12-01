@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Andrii Leonchyk */
 #ifndef MESH_AIRTIME_H
 #define MESH_AIRTIME_H
 

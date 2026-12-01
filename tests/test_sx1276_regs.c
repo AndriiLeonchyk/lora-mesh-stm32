@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Andrii Leonchyk */
 /* Sanity checks for the SX1276 register map constants. Runs on a PC. */
 #include <stdint.h>
 #include <stdio.h>

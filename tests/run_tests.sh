@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Andrii Leonchyk
 # Builds and runs all host (PC) unit tests. Usage: sh tests/run_tests.sh
 # Used by GitHub Actions; on Windows use tests/run_tests.ps1.
 set -u

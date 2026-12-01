@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Andrii Leonchyk */
 #include "packet.h"
 #include "crc16.h"
 
@@ -95,4 +97,4 @@ int mesh_packet_parse(const uint8_t *buf, size_t len, mesh_packet_t *pkt)
     memcpy(pkt->payload, &buf[MESH_HEADER_SIZE], pkt->len);
 
     return MESH_OK;
-}
+}

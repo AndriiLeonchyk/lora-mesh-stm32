@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Andrii Leonchyk */
 /* Host tests for the SX1276 driver.
  *
  * The real chip is replaced by a simulated one (mock): 128 registers and

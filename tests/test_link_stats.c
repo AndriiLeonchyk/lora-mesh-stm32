@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Andrii Leonchyk */
 /* Host tests for link quality statistics (PDR, losses, RSSI/SNR, noise). */
 #include <stdio.h>
 #include <string.h>

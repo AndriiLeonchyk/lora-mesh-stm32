@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Andrii Leonchyk */
 #include <stdio.h>
 #include <string.h>
 
@@ -170,4 +172,4 @@ int main(void)
     }
     printf("%d check(s) failed\n", failures);
     return 1;
-}
+}

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Andrii Leonchyk */
 /* Edge-case tests for mesh packet serialization and parsing. Runs on a PC. */
 #include <stdio.h>
 #include <string.h>

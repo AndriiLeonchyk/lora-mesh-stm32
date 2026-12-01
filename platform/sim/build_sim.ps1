@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Andrii Leonchyk
 # Builds the PC network simulator: platform/sim/mesh_sim.exe
 # Usage, from the repository root:
 #   .\platform\sim\build_sim.ps1

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Andrii Leonchyk */
 #ifndef MESH_PACKET_H
 #define MESH_PACKET_H
 
@@ -56,4 +58,4 @@ int mesh_packet_serialize(const mesh_packet_t *pkt, uint8_t *buf, size_t buf_siz
  * Returns MESH_OK or a negative mesh_status_t. */
 int mesh_packet_parse(const uint8_t *buf, size_t len, mesh_packet_t *pkt);
 
-#endif /* MESH_PACKET_H */
+#endif /* MESH_PACKET_H */

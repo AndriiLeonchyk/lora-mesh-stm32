@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Andrii Leonchyk
 # Builds and runs all host (PC) unit tests (mesh core and radio driver).
 # Usage, from the repository root:  .\tests\run_tests.ps1
 # Requires gcc on PATH (for example MSYS2 UCRT64).
