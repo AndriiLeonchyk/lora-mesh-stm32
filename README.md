@@ -72,7 +72,7 @@ docs/              protocol, security, hardware and requirements
 - Antennas for 868 MHz
 - Planned for the receiver node: 1602 LCD with an I2C (PCF8574) backpack and an RGB LED
 
-Pinout and wiring: [`docs/hardware.md`](docs/hardware.md).
+Pinout: [`docs/pinout.md`](docs/pinout.md). Wiring tips and the bring-up log: [`docs/hardware.md`](docs/hardware.md).
 
 ## Packet format
 Every frame has a 10-byte header, a payload and a CRC16. Multi-byte fields are little-endian.
@@ -171,7 +171,7 @@ Host unit tests, run on a PC:
 - `tests/test_sx1276_regs.c`: SX1276 register map constants (868 MHz frequency word, SPI read/write bit, operating modes, IRQ flags)
 - `tests/test_sx1276.c`: SX1276 driver against a simulated chip (registers, FIFO, reset, sleep-only LoRa switch): SPI read/write bit, burst and FIFO access, reset and `RegVersion` check, missing chip detected, full LoRa configuration at SF7 and SF12, argument checks, NSS released after an SPI error; transmit (FIFO, payload length, TxDone on DIO0), continuous receive (packet position from `RegFifoRxCurrentAddr`, CRC error, buffer too small), RSSI/SNR formula, and an end-to-end exchange between two simulated radios
 - `tests/test_mesh.c`: deduplication cache (including eviction), deliver/forward/drop decisions, own-packet echo, packet building and `msg_id` wrap-around, reboot with the same vs a new first `msg_id`, backoff range, a 4-node multi-hop line scenario
-- `tests/test_mesh_app.c`: time on air equal to the Python tool, duty-cycle budget (including a one-hour run that stays under 1 %), node addresses from chip IDs, own message schedule, invalid frames, forward backoff and full queue, frames held back by the duty cycle, and a simulated line network A - B - C where every message from A reaches C through B exactly once
+- `tests/test_mesh_app.c`: time on air equal to the Python tool, duty-cycle budget (including a one-hour run that stays under 1 %), node addresses from chip IDs, own message schedule, invalid frames, forward backoff and full queue, frames held back by the duty cycle, a forward waiting for duty-cycle budget not overtaken by the own message or HELLO, and a simulated line network A - B - C where every message from A reaches C through B exactly once
 - `tests/test_crypto.c`: AES-128 against FIPS-197 and SP 800-38A vectors, key expansion, AES-CCM against RFC 3610 vector #1 and vectors cross-checked with Python `cryptography` (no header, header only, multi-block, 300-byte header, tags of 4/8/16 bytes), every single-bit change of payload, header or tag rejected with the output wiped, wrong key and wrong nonce rejected, in-place operation, argument checks
 - `tests/test_secure.c`: replay window (late, duplicate, too old, eviction), seal/open round trip through the frame format, TTL change accepted while any other header change, counter, ciphertext or tag change is rejected, wrong key, nonce differs between senders, counter range exhaustion, and secure mesh nodes: delivery and forward through a relay, an outsider with another key or no encryption cannot read or inject (and is not forwarded), a recorded frame sent again after it left the duplicate cache is rejected
 - `tests/test_link_stats.c`: delivery ratio with late start, gaps, rounding, duplicates, transmitter restart, RSSI/SNR/noise averages and report text, small buffers, parsing of `ping N`
