@@ -22,14 +22,15 @@ void neighbor_init(neighbor_table_t *t, uint32_t timeout_ms)
     t->timeout_ms = timeout_ms;
 }
 
-static neighbor_t *find(neighbor_table_t *t, uint16_t addr)
+/* Index of addr in the table, or -1. */
+static int find_index(const neighbor_table_t *t, uint16_t addr)
 {
     for (uint32_t i = 0; i < NEIGHBOR_MAX; i++) {
         if (t->entry[i].used && t->entry[i].addr == addr) {
-            return &t->entry[i];
+            return (int)i;
         }
     }
-    return NULL;
+    return -1;
 }
 
 /* A free slot, or the neighbor heard longest ago if the table is full. */
@@ -55,7 +56,8 @@ neighbor_result_t neighbor_on_hello(neighbor_table_t *t, uint16_t addr, uint16_t
         return NEIGHBOR_ERR_ARGS;
     }
 
-    neighbor_t *n = find(t, addr);
+    int idx = find_index(t, addr);
+    neighbor_t *n = (idx >= 0) ? &t->entry[idx] : NULL;
     neighbor_result_t result = NEIGHBOR_UPDATED;
 
     if (n == NULL) {
@@ -118,7 +120,8 @@ uint32_t neighbor_count(const neighbor_table_t *t)
 
 const neighbor_t *neighbor_find(const neighbor_table_t *t, uint16_t addr)
 {
-    return (t != NULL) ? find((neighbor_table_t *)t, addr) : NULL;
+    int idx = (t != NULL) ? find_index(t, addr) : -1;
+    return (idx >= 0) ? &t->entry[idx] : NULL;
 }
 
 const neighbor_t *neighbor_at(const neighbor_table_t *t, uint32_t i)
