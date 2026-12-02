@@ -24,10 +24,11 @@ Currently done:
 - Host unit tests for all of the above
 - Board bring-up: 72 MHz clock from the 8 MHz crystal, SPI1, USART1 and radio pins configured in STM32CubeMX; the firmware runs on both Blue Pill boards
 - Mesh firmware tested on the two boards: the gateway delivers and relays the other node's messages, observed live with [lora-mesh-monitor](https://github.com/AndriiLeonchyk/lora-mesh-monitor)
-- **Encrypted mesh with HELLO verified over the air** (2 Dec 2026): two boards 5 m apart through a wall, 8 minutes: 48/48 encrypted messages delivered one way, 48/49 the other, no authentication or replay drops (see below)
+- **Encrypted mesh with HELLO verified over the air** (2 Dec 2026): 10 m apart through two walls, 27 minutes: 54/54 encrypted messages delivered one way, 53/53 the other, 53 of 54 HELLOs, no authentication or replay drops (see below)
 - Multi-node network simulator on a PC (`platform/sim`, `docs/simulator.md`)
-Planned: 
-- Range measurements outdoors (RSSI, SNR and delivery rate at increasing distance)
+- First outdoor range test (2 Dec 2026, ping firmware, SF7, 10 dBm, transmitter inside a car): 100 % at 20 m, about half of the pings at 200 m, nothing at 400 m (see below)
+Planned:
+- Range test with better placement and settings: transmitter outside the car, receiver at a window, 14 dBm, SF9/SF10
 
 ## Features (planned)
 - SX1276 (RFM95W) driver over SPI
@@ -139,8 +140,21 @@ NEIGHBORS 1 (hello sent 16, rx 11, lost 3)
 | ~10 cm | -20 to -26 dBm | 9 dB | works for minutes, then bursts of CRC errors, corrupted SPI reads and resets: receiver overload and RF pickup on the wires |
 | ~1 m (one module shielded by a hand) | -45 to -52 dBm | 9-10 dB | stable |
 | 5 m, one wall | -63 to -82 dBm | 9-10 dB | stable for 8 min: 48/48 and 48/49 messages (100 % / 98 %) |
+| 10 m, two walls | -77 to -101 dBm (average -84) | 7-12 dB | stable for 27 min: 54/54 and 53/53 messages (100 %), HELLO 98 %, 3 LoRa CRC errors |
 
-LoRa at SF7 receives down to about -120 dBm, so 5 m through a wall leaves about 40 dB of margin. The `lost` neighbors in this log came from a timing bug found here and fixed since (`fix: neighbor stamped after the expiry check ...`). After ~7 minutes the duty-cycle limiter started to hold frames back (`duty waits`): with a message every 10 s a node used ~1.5 % of airtime, so the firmware now sends every 30 s. Details: [`docs/hardware.md`](docs/hardware.md).
+LoRa at SF7 receives down to about -120 dBm, so 10 m through two walls still leaves about 35 dB of margin: the next test is outdoors. The `lost` neighbors in this log came from a timing bug found here and fixed since (`fix: neighbor stamped after the expiry check ...`). After ~7 minutes the duty-cycle limiter started to hold frames back (`duty waits`): with a message every 10 s a node used ~1.5 % of airtime, so the firmware now sends every 30 s. Details: [`docs/hardware.md`](docs/hardware.md).
+
+#### First outdoor range test (2 Dec 2026)
+
+Ping firmware (one `ping N` every 5 s), SF7, BW 125 kHz, 868.1 MHz, 10 dBm, wire antennas. The receiver stayed indoors behind a wall with its log on a PC; the transmitter lay on the seat of a car, which drove away. This is a worst case: the metal car body alone costs roughly 10-20 dB.
+
+| Transmitter | Pings | Delivered | RSSI | SNR |
+|---|---|---|---|---|
+| 20 m, car parked outside | 60 | 60 (100 %), no CRC errors | -84 to -98 dBm (average -91) | 9 dB |
+| 200 m, car on the street | 24 | 11 (46 %), 5 more heard with CRC errors | -116 to -130 dBm | -9 to +4 dB |
+| 400 m | - | none after the car left the 200 m point | - | - |
+
+At 200 m the link is at the SF7 limit: SF7 demodulates down to about -7.5 dB SNR, and the measured SNR was -5 to -9 dB, so about half of the packets were lost or corrupted. Every packet that did arrive was correct and in order. Steps for the next test, roughly in order of gain: transmitter on the dashboard or outside the car (+10-15 dB), receiver at a window, 14 dBm instead of 10 dBm (+4 dB, still within the 868.1 MHz limit), SF9 or SF10 (about +2.5 dB per step, at the cost of longer airtime under the 1 % duty cycle), a proper 868 MHz antenna.
 
 ### Network simulator
 Several virtual nodes run the real node code over a simulated radio (time on air, collisions, half duplex, loss, failing nodes):
@@ -214,8 +228,9 @@ All twelve suites pass. On hardware, two nodes exchange packets: the transmitter
 - [x] First hardware test: read `RegVersion` = `0x12`
 - [x] LoRa TX/RX with the DIO0 interrupt (driver and host tests)
 - [x] Two-node ping test on hardware
-- [x] Two-node LoRa link on real hardware, first range points (10 cm, 1 m, 5 m through a wall)
-- [ ] Range test outdoors
+- [x] Two-node LoRa link on real hardware, first range points indoors (10 cm, 1 m, 5 m through a wall, 10 m through two walls)
+- [x] First outdoor range test: 200 m from a car at SF7 / 10 dBm
+- [ ] Outdoor range test with the transmitter outside the car, 14 dBm and higher SF
 - [x] HELLO frames and neighbor table (host-tested; firmware prints the table)
 - [x] AES-128 and AES-CCM with official test vectors
 - [x] Encrypted packet format (protocol v2) and replay protection, host-tested
@@ -224,7 +239,7 @@ All twelve suites pass. On hardware, two nodes exchange packets: the transmitter
 ## Limitations
 - Early-stage educational project, not production-ready
 - Mesh forwarding is verified in host tests and the simulator; on hardware there are only two nodes, so multi-hop is not yet verified over the air
-- Range was measured only indoors, up to 5 m; outdoor range is still to be measured
+- Outdoor range was measured once, in a worst case (transmitter inside a car, receiver indoors, SF7, 10 dBm): about 200 m at the edge of the link; a test with better placement and higher SF is still to be done
 - Encryption design is not security-audited; limitations are listed in `docs/security.md`
 
 ## License

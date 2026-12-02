@@ -199,15 +199,57 @@ and what each symptom meant:
 | neighbor `lost` and `new neighbor` again although HELLOs arrived every 30 s | software bug: the main loop read the tick once, a HELLO received in the same pass was stamped 1 ms later, and the unsigned age wrapped to ~4 billion ms | fixed in `core/neighbor.c`, test `test_hello_stamped_after_expiry_time_is_kept` |
 | `duty waits` growing after ~7 minutes | ~1.5 % airtime per node with a message every 10 s; the 1 % limiter held frames back, as designed | own message every 30 s in the firmware |
 
-Result, boards 5 m apart with one wall, 8 minutes (node `0E0C`): all 48
-encrypted messages from `4501` delivered and forwarded, 48 of its own 49
-messages heard back from `4501`, RSSI -63 to -82 dBm, SNR 9-10 dB, no
-authentication, replay or plaintext drops.
+Results:
+
+| Setup | Duration | Delivered | Signal |
+|---|---|---|---|
+| 5 m, one wall (log of `0E0C`) | 8 min | 48/48 from `4501`, 48/49 own echoed back | RSSI -63 to -82 dBm, SNR 9-10 dB |
+| 10 m, two walls (log of `4501`, after the neighbor fix and the 30 s period) | 27 min | 54/54 from `0E0C`, 53/53 own echoed back, 53 of 54 HELLOs (link 98 %) | RSSI -77 to -101 dBm, average -84, SNR 7-12 dB |
+
+No authentication, replay or plaintext drops, no duty-cycle waits, the
+neighbor stayed in the table the whole time (`lost 0`). Only 3 frames were
+lost to LoRa CRC errors.
 
 The firmware helps with this kind of debugging: it prints `Reset cause:`
 at start (POWER = supply dropped, PIN = reset pin), and after a missed
 TxDone it reads `RegOpMode` and re-initialises the module if it lost its
 settings (`0x00`/`0xFF` = no SPI answer, bit 7 = 0 = module was reset).
+
+### First outdoor range test (2 Dec 2026)
+
+Ping firmware: `4501` sends `ping N` every 5 s, `0E0C` receives and prints
+`STATS` every 20 pings. SF7, BW 125 kHz, 868.1 MHz, 10 dBm, wire antennas.
+The receiver stayed indoors behind a wall; the transmitter lay on the seat
+of a car, powered from USB.
+
+Before the test the receiver showed repeated numbers (`ping 4` three times)
+and 7-byte packets with a garbage last byte: the transmitter's writes to
+the radio FIFO were failing, so the module sent its old buffer again with
+the new length. Re-seating the transmitter's SPI wires (PA7 MOSI, PA5 SCK,
+PA4 NSS) fixed it; after that every ping arrived once and in order.
+
+| Transmitter | Time | Delivered | RSSI | SNR |
+|---|---|---|---|---|
+| 20 m, car parked outside | 14:43-14:47 | 60/60 (3 x `STATS PDR 100.0%`), no CRC errors | -84 to -98 dBm, average -91 | 9 dB |
+| driving away | 14:47:52-14:48:12 | 5/5 | -79 (passing the window) falling to -116 dBm | 9 to 2 dB |
+| 200 m, car on the street | 14:48:17-14:50:12 | 11/24 (46 %), 5 more with CRC errors | -116 to -130 dBm | -9 to +4 dB |
+| 400 m | after 14:50:12 | nothing received | - | - |
+
+```
+14:47:47.386 -> STATS PDR 100.0% (20/20), lost 0, dup 0, CRC 0, RSSI -92 [-98..-84] dBm, SNR 9 dB, noise -120 dBm
+14:49:32.498 -> STATS PDR 57.1% (12/21), lost 9, dup 0, CRC 4, RSSI -118 [-130..-79] dBm, SNR -1 dB, noise -120 dBm
+```
+
+The noise floor stayed at -120 dBm the whole time, so the losses came from
+a weak signal, not interference. At 200 m the SNR (-5 to -9 dB) was at the
+SF7 demodulation limit (about -7.5 dB), which explains the mix of good
+packets and CRC errors. From 20 m to 200 m the signal fell by about 35 dB,
+much more than in free space (20 dB per tenfold distance): the car body,
+the wall and both antennas close to the ground all add loss.
+
+Next test, roughly in order of gain: transmitter on the dashboard or
+outside the car, receiver at a window, 14 dBm, SF9/SF10, a proper 868 MHz
+antenna.
 
 ### Link statistics (receiver)
 
