@@ -63,6 +63,12 @@
  * 0.8 % of the time, under the 1 % duty-cycle limit of the 868.0-868.6 MHz
  * sub-band. Every 2 s it would be 2 %, which is not allowed. */
 #define PING_PERIOD_MS     5000u
+/* Mesh: own message every 30 s. With 10 s, each node of a two-node test
+ * sent its own frame (~70 ms) + the forward of the other's (~70 ms) + a
+ * third of a HELLO every 10 s: ~1.5 % of airtime. The 1 % limiter held
+ * frames back after ~7 minutes (seen on hardware, 2 Dec 2026). 30 s gives
+ * ~0.6 %, room for more neighbors and for forwarding. */
+#define OWN_PERIOD_MS      30000u
 #define TX_TIMEOUT_MS      1000u   /* SF7, 20 bytes takes about 60 ms */
 /* The receiver also asks the radio every 100 ms whether a packet came in,
  * so it still works if the DIO0 interrupt line is not connected. */
@@ -553,6 +559,7 @@ int main(void)
 #if APP_MESH
     sx1276_start_rx(&radio);
     mesh_app_config_t mesh_cfg = mesh_app_default_config();
+    mesh_cfg.period_ms = OWN_PERIOD_MS;
     uint16_t addr = mesh_app_addr_from_uid(HAL_GetUIDw0(), HAL_GetUIDw1(), HAL_GetUIDw2());
     /* The boot counter makes the seed differ after every reset. Radio noise
      * alone read the same each time on the boards: the first msg_id (and
