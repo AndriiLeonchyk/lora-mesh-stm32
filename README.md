@@ -16,7 +16,7 @@ Currently done:
 - SX1276 register map (`radio/sx1276_regs.h`)
 - SX1276 driver: SPI register access, reset, `RegVersion` check, LoRa set-up (frequency, power, SF), non-blocking transmit and continuous receive with the DIO0 interrupt, packet RSSI/SNR, behind a platform interface (`radio/sx1276.c`); STM32 port in `platform/stm32/port`
 - Radio link test firmware: one board sends `ping N` every 5 s (0.8 % duty cycle at 868.1 MHz), the other receives and logs RSSI/SNR over UART
-- Mesh node firmware (same build on every board): node address from the STM32 unique ID, random first msg_id, own broadcast every ~10 s, deliver / forward / drop through the mesh core, forward after a random 50-1000 ms backoff (range chosen with the simulator), 1 % duty-cycle limiter based on the computed time on air (`core/mesh_app.c`, `core/duty_cycle.c`, `core/airtime.c`)
+- Mesh node firmware (same build on every board): node address from the STM32 unique ID, random first msg_id, own broadcast every ~30 s, HELLO every ~30 s with a neighbor table, deliver / forward / drop through the mesh core, forward after a random 50-1000 ms backoff (range chosen with the simulator), 1 % duty-cycle limiter based on the computed time on air (`core/mesh_app.c`, `core/duty_cycle.c`, `core/airtime.c`)
 - AES-128 block cipher and AES-CCM authenticated encryption, checked against the FIPS-197, SP 800-38A and RFC 3610 test vectors (`core/aes128.c`, `core/ccm.c`)
 - Encrypted mesh frames (protocol v2, `SECURE_DATA`): AES-CCM with the header as authenticated data, per-sender counter, sliding-window replay protection, no plaintext downgrade, counter ranges from a boot counter in flash (`core/secure.c`, `core/replay.c`, `platform/stm32/port/boot_counter.c`); see [`docs/security.md`](docs/security.md)
 - Link quality statistics for range and interference tests: packet delivery ratio from sequence-number gaps, duplicates, CRC errors, RSSI/SNR average and range, noise floor (`core/link_stats.c`)
@@ -24,9 +24,10 @@ Currently done:
 - Host unit tests for all of the above
 - Board bring-up: 72 MHz clock from the 8 MHz crystal, SPI1, USART1 and radio pins configured in STM32CubeMX; the firmware runs on both Blue Pill boards
 - Mesh firmware tested on the two boards: the gateway delivers and relays the other node's messages, observed live with [lora-mesh-monitor](https://github.com/AndriiLeonchyk/lora-mesh-monitor)
+- **Encrypted mesh with HELLO verified over the air** (2 Dec 2026): two boards 5 m apart through a wall, 8 minutes: 48/48 encrypted messages delivered one way, 48/49 the other, no authentication or replay drops (see below)
+- Multi-node network simulator on a PC (`platform/sim`, `docs/simulator.md`)
 Planned: 
-- Range measurements (RSSI, SNR and delivery rate at increasing distance)
-- Multi-node network simulator on a PC
+- Range measurements outdoors (RSSI, SNR and delivery rate at increasing distance)
 
 ## Features (planned)
 - SX1276 (RFM95W) driver over SPI
@@ -121,6 +122,26 @@ DROP own echo: from 0E0C #40491 ttl 2, RSSI -21
 ```
 Each node broadcasts its own message, the other node delivers it and floods it on with TTL - 1, and the sender recognises its own message coming back and drops it. Every 60 s a `NODE` line sums up the counters.
 
+**Encrypted, with HELLO** (2 Dec 2026, boards 5 m apart with one wall between them, node `0E0C`):
+```
+RX DELIVER+FWD [enc]: from 4501 #4387 ttl 3, RSSI -73 SNR 9: msg 32
+TX fwd: from 4501 #4387 ttl 2
+TX own #38846 ttl 3 [enc, 30 B on air]: msg 40
+DROP own echo: from 0E0C #38846 ttl 2, RSSI -74
+RX HELLO from 4501 #30030, RSSI -74 SNR 9
+NODE 0E0C: sent 44, fwd 34, rx 80, delivered 34, dup 0, own echo 35, ttl 0, bad 3, queue full 0, duty waits 0, auth 0, replay 0, plain 0
+NEIGHBORS 1 (hello sent 16, rx 11, lost 3)
+  4501: RSSI -74 SNR 9, link 100% (4 heard, 0 missed), 28 s ago
+```
+
+| Distance | RSSI | SNR | Result |
+|---|---|---|---|
+| ~10 cm | -20 to -26 dBm | 9 dB | works for minutes, then bursts of CRC errors, corrupted SPI reads and resets: receiver overload and RF pickup on the wires |
+| ~1 m (one module shielded by a hand) | -45 to -52 dBm | 9-10 dB | stable |
+| 5 m, one wall | -63 to -82 dBm | 9-10 dB | stable for 8 min: 48/48 and 48/49 messages (100 % / 98 %) |
+
+LoRa at SF7 receives down to about -120 dBm, so 5 m through a wall leaves about 40 dB of margin. The `lost` neighbors in this log came from a timing bug found here and fixed since (`fix: neighbor stamped after the expiry check ...`). After ~7 minutes the duty-cycle limiter started to hold frames back (`duty waits`): with a message every 10 s a node used ~1.5 % of airtime, so the firmware now sends every 30 s. Details: [`docs/hardware.md`](docs/hardware.md).
+
 ### Network simulator
 Several virtual nodes run the real node code over a simulated radio (time on air, collisions, half duplex, loss, failing nodes):
 ```
@@ -193,16 +214,17 @@ All twelve suites pass. On hardware, two nodes exchange packets: the transmitter
 - [x] First hardware test: read `RegVersion` = `0x12`
 - [x] LoRa TX/RX with the DIO0 interrupt (driver and host tests)
 - [x] Two-node ping test on hardware
-- [ ] Two-node LoRa link on real hardware, range and RSSI measurements
+- [x] Two-node LoRa link on real hardware, first range points (10 cm, 1 m, 5 m through a wall)
+- [ ] Range test outdoors
 - [x] HELLO frames and neighbor table (host-tested; firmware prints the table)
 - [x] AES-128 and AES-CCM with official test vectors
 - [x] Encrypted packet format (protocol v2) and replay protection, host-tested
-- [ ] Encrypted mesh verified over the air on the two boards
+- [x] Encrypted mesh with HELLO verified over the air on the two boards
 
 ## Limitations
 - Early-stage educational project, not production-ready
 - Mesh forwarding is verified in host tests and the simulator; on hardware there are only two nodes, so multi-hop is not yet verified over the air
-- Real-world range and reliability have not been measured yet
+- Range was measured only indoors, up to 5 m; outdoor range is still to be measured
 - Encryption design is not security-audited; limitations are listed in `docs/security.md`
 
 ## License

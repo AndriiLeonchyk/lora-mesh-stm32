@@ -185,6 +185,30 @@ During the test one board showed 4 LED flashes and the other restarted
 now and then (`SX1276 init` repeated, `status -3, RegVersion 0x00` on one
 start, a few `TX timeout`): contacts and power again, not code.
 
+### Encrypted mesh with HELLO over the air (1-2 Dec 2026)
+
+Both boards ran the encrypted firmware with HELLO. What went wrong first,
+and what each symptom meant:
+
+| Symptom in the log | Cause | Fix |
+|---|---|---|
+| `Reset cause: POWER PIN` again and again, lines cut off | power bank switching off: a Blue Pill with the radio draws only 20-40 mA, below the power bank's "nothing is charging" limit | power each board from a USB charger or a laptop |
+| `Reset cause: PIN` | RESET button or a loose ST-Link RST wire | disconnect the ST-Link after flashing |
+| `TX timeout` after every frame, `RegVersion 0x00 / 0xFF` changing when a wire is touched | loose 3.3 V / GND / MISO contact, or the board powered from the ST-Link or the Arduino 3.3 V pin | own USB supply, re-solder the wires |
+| `RSSI 47`, `RegOpMode 0xC8`, frames of 128-254 bytes, CRC errors in bursts, with the boards ~10 cm apart | **boards too close**: the receiver is overloaded (designed for -120 dBm, got -20 dBm), and the 10 dBm transmitter next to the other board couples into its unshielded SPI and power wires | put the boards at least 1-2 m apart; covering one module with a hand already fixed it |
+| neighbor `lost` and `new neighbor` again although HELLOs arrived every 30 s | software bug: the main loop read the tick once, a HELLO received in the same pass was stamped 1 ms later, and the unsigned age wrapped to ~4 billion ms | fixed in `core/neighbor.c`, test `test_hello_stamped_after_expiry_time_is_kept` |
+| `duty waits` growing after ~7 minutes | ~1.5 % airtime per node with a message every 10 s; the 1 % limiter held frames back, as designed | own message every 30 s in the firmware |
+
+Result, boards 5 m apart with one wall, 8 minutes (node `0E0C`): all 48
+encrypted messages from `4501` delivered and forwarded, 48 of its own 49
+messages heard back from `4501`, RSSI -63 to -82 dBm, SNR 9-10 dB, no
+authentication, replay or plaintext drops.
+
+The firmware helps with this kind of debugging: it prints `Reset cause:`
+at start (POWER = supply dropped, PIN = reset pin), and after a missed
+TxDone it reads `RegOpMode` and re-initialises the module if it lost its
+settings (`0x00`/`0xFF` = no SPI answer, bit 7 = 0 = module was reset).
+
 ### Link statistics (receiver)
 
 Every 20 pings (about 100 s) the receiver prints one summary line:
