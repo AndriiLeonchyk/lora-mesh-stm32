@@ -98,6 +98,41 @@ static void test_expiry_and_tick_wrap(void)
     CHECK(neighbor_on_hello(&t, 0x00B0, 2, -80, 0, 20000) == NEIGHBOR_NEW);
 }
 
+static uint8_t next_hello(mesh_app_t *app, uint32_t from, uint32_t until,
+                          uint8_t *frame, uint32_t *at);
+
+/* A HELLO stamped a little after the time of the next expiry check (the
+ * main loop reads the tick once, the radio handler later) is not taken
+ * for a very old one. Bug seen on hardware: the neighbor was removed right
+ * after its HELLO and found again as "new" 30 s later. */
+static void test_hello_stamped_after_expiry_time_is_kept(void)
+{
+    neighbor_table_t t;
+    neighbor_init(&t, 100000);
+    CHECK(neighbor_on_hello(&t, 0x00A0, 1, -20, 9, 50001) == NEIGHBOR_NEW);
+    CHECK(neighbor_expire(&t, 50000) == 0);
+    CHECK(neighbor_count(&t) == 1);
+    CHECK(neighbor_expire(&t, 50001 + 100000) == 0);
+    CHECK(neighbor_expire(&t, 50001 + 100001) == 1);
+
+    /* The same through the node, as on the board. */
+    mesh_app_config_t cfg = mesh_app_default_config();
+    mesh_app_t a, b;
+    mesh_app_init(&a, 0x00A0, 11u, &cfg, 0);
+    mesh_app_init(&b, 0x00B0, 22u, &cfg, 0);
+    uint8_t frame[MESH_MAX_FRAME_SIZE];
+    uint32_t at = 0;
+    uint8_t len = next_hello(&a, 0, 5000, frame, &at);
+    mesh_app_rx_t rx;
+    CHECK(mesh_app_on_frame(&b, frame, len, -20, 9, at + 1u, &rx) == MESH_APP_RX_HANDLED);
+    uint8_t out[MESH_MAX_FRAME_SIZE];
+    uint8_t olen;
+    mesh_app_tx_kind_t kind;
+    mesh_app_poll(&b, at, out, &olen, &kind);
+    CHECK(neighbor_find(&b.neighbors, 0x00A0) != NULL);
+    CHECK(b.cnt.neighbors_lost == 0);
+}
+
 static void test_full_table_replaces_oldest(void)
 {
     neighbor_table_t t;
@@ -322,6 +357,7 @@ int main(void)
     test_reboot_is_not_counted_as_loss();
     test_expiry_and_tick_wrap();
     test_full_table_replaces_oldest();
+    test_hello_stamped_after_expiry_time_is_kept();
     test_invalid_arguments();
     test_hello_frame_format();
     test_hello_disabled();

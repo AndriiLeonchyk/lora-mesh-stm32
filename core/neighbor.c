@@ -7,10 +7,16 @@
 
 #include "packet.h"
 
-/* Milliseconds since `then`, correct across the 32-bit tick wrap-around. */
+/* Milliseconds since `then`, correct across the 32-bit tick wrap-around.
+ * A `then` slightly AFTER `now` counts as age 0: on the board the main loop
+ * reads the tick once and polls with it, but a HELLO received in the same
+ * pass is stamped a millisecond later. Without this, the unsigned
+ * difference wrapped to ~4 billion ms and the neighbor that had just been
+ * heard was removed at once (seen on hardware, 2 Dec 2026). */
 static uint32_t age_ms(uint32_t now_ms, uint32_t then_ms)
 {
-    return now_ms - then_ms;
+    int32_t diff = (int32_t)(now_ms - then_ms);
+    return (diff > 0) ? (uint32_t)diff : 0u;
 }
 
 void neighbor_init(neighbor_table_t *t, uint32_t timeout_ms)
