@@ -51,7 +51,7 @@
 /* USER CODE BEGIN PD */
 /* What this firmware does:
  *   APP_MESH 1  mesh node: the same firmware on every board. Each node
- *               broadcasts "msg N" about every 10 s and forwards what it
+ *               broadcasts "msg N" about every 30 s and forwards what it
  *               hears from others (flooding with TTL, duplicates dropped).
  *   APP_MESH 0  radio link test: RADIO_ROLE_TX 1 sends "ping N" every 5 s,
  *               RADIO_ROLE_TX 0 receives and prints PDR / RSSI / SNR. */

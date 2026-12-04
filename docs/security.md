@@ -1,6 +1,6 @@
 # Security
 
-Status: AES-128-CCM encryption with replay protection is implemented in `core/` and covered by host tests (`tests/test_crypto.c`, `tests/test_secure.c`). It runs in the mesh firmware (`MESH_ENCRYPT 1`); over-the-air tests with two boards are next.
+Status: AES-128-CCM encryption with replay protection is implemented in `core/` and covered by host tests (`tests/test_crypto.c`, `tests/test_secure.c`). It runs in the mesh firmware (`MESH_ENCRYPT 1`) and was verified over the air on two boards (2 Dec 2026): 10 m through two walls, 27 minutes, no authentication or replay drops (see `docs/hardware.md`).
 
 ## What is protected
 
@@ -20,6 +20,7 @@ Status: AES-128-CCM encryption with replay protection is implemented in `core/` 
 - **TTL is not authenticated**: relays must change it. An attacker can lower it (messages stop early) or raise it (extra hops); both are bounded by duplicate detection.
 - **HELLO frames are not authenticated**: they are sent in clear, so nodes find each other even before keys match, and they cost no encryption counters. An attacker can fake a neighbor or inflate its link quality in the neighbor table. Today the table is only reported, not used for forwarding, so this does not redirect traffic; before routing decisions use it, HELLOs must be sealed like SECURE_DATA.
 - **One shared network key**: a captured node exposes the key for the whole network, and nodes cannot be revoked one by one. A product would use per-node keys and key rotation.
+- **Full chip erase resets the boot counter** (it lives in the last flash page): the node then reuses counter ranges, and so nonces, of earlier boots with the same key. Neighbors that still remember its higher counters reject its first frames as replays until they are restarted. Seen on the boards on 2 Dec 2026 (`boot 1` after an erase). After a full erase, change the key or restart all nodes.
 - **Replay table size**: 16 senders. If more than 16 senders are active, the least recently used one is forgotten and one of its old frames could be accepted once more.
 - **Educational AES**: written from FIPS-197 and checked against the official vectors, but not hardened (table look-ups are not constant-time). A product would use a vetted library (mbedTLS) or the AES hardware of STM32L4/WL.
 - **Key in flash**: anyone with an ST-Link can read it unless readout protection is on (below).
