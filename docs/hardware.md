@@ -233,7 +233,7 @@ PA4 NSS) fixed it; after that every ping arrived once and in order.
 | 20 m, car parked outside | 14:43-14:47 | 60/60 (3 x `STATS PDR 100.0%`), no CRC errors | -84 to -98 dBm, average -91 | 9 dB |
 | driving away | 14:47:52-14:48:12 | 5/5 | -79 (passing the window) falling to -116 dBm | 9 to 2 dB |
 | 200 m, car on the street | 14:48:17-14:50:12 | 11/24 (46 %), 5 more with CRC errors | -116 to -130 dBm | -9 to +4 dB |
-| 400 m | after 14:50:12 | nothing received | - | - |
+| 500 m | after 14:50:12 | nothing received | - | - |
 
 ```
 14:47:47.386 -> STATS PDR 100.0% (20/20), lost 0, dup 0, CRC 0, RSSI -92 [-98..-84] dBm, SNR 9 dB, noise -120 dBm

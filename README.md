@@ -26,7 +26,7 @@ Currently done:
 - Mesh firmware tested on the two boards: the gateway delivers and relays the other node's messages, observed live with [lora-mesh-monitor](https://github.com/AndriiLeonchyk/lora-mesh-monitor)
 - **Encrypted mesh with HELLO verified over the air** (2 Dec 2026): 10 m apart through two walls, 27 minutes: 54/54 encrypted messages delivered one way, 53/53 the other, 53 of 54 HELLOs, no authentication or replay drops (see below)
 - Multi-node network simulator on a PC (`platform/sim`, `docs/simulator.md`)
-- First outdoor range test (2 Dec 2026, ping firmware, SF7, 10 dBm, transmitter inside a car): 100 % at 20 m, about half of the pings at 200 m, nothing at 400 m (see below)
+- First outdoor range test (2 Dec 2026, ping firmware, SF7, 10 dBm, transmitter inside a car): 100 % at 20 m, about half of the pings at 200 m, nothing at 500 m (see below)
 Planned:
 - Range test with better placement and settings: transmitter outside the car, receiver at a window, 14 dBm, SF9/SF10
 
@@ -152,7 +152,7 @@ Ping firmware (one `ping N` every 5 s), SF7, BW 125 kHz, 868.1 MHz, 10 dBm, wire
 |---|---|---|---|---|
 | 20 m, car parked outside | 60 | 60 (100 %), no CRC errors | -84 to -98 dBm (average -91) | 9 dB |
 | 200 m, car on the street | 24 | 11 (46 %), 5 more heard with CRC errors | -116 to -130 dBm | -9 to +4 dB |
-| 400 m | - | none after the car left the 200 m point | - | - |
+| 500 m | - | none after the car left the 200 m point | - | - |
 
 At 200 m the link is at the SF7 limit: SF7 demodulates down to about -7.5 dB SNR, and the measured SNR was -5 to -9 dB, so about half of the packets were lost or corrupted. Every packet that did arrive was correct and in order. Steps for the next test, roughly in order of gain: transmitter on the dashboard or outside the car (+10-15 dB), receiver at a window, 14 dBm instead of 10 dBm (+4 dB, still within the 868.1 MHz limit), SF9 or SF10 (about +2.5 dB per step, at the cost of longer airtime under the 1 % duty cycle), a proper 868 MHz antenna.
 
