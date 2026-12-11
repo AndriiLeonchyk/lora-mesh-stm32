@@ -25,7 +25,7 @@ in **Under reset** mode while holding the RESET button.
 
 ## Pinout
 
-All pins below are configured in `platform/stm32/blink/blink.ioc`.
+All pins below are configured in `platform/stm32/node/node.ioc`.
 
 ### Radio (RFM95W over SPI1)
 

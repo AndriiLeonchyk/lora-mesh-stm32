@@ -59,7 +59,7 @@ radio/             SX1276 (RFM95W) driver, no MCU dependency
   sx1276_regs.h    register map
   sx1276.c/.h      register access, reset, LoRa configuration, TX/RX
 platform/stm32/
-  blink/           STM32CubeMX project for the Blue Pill
+  node/            STM32CubeMX project: mesh node firmware for the Blue Pill
   port/            SX1276 platform functions on STM32 HAL (SPI1, PA4, PB0, DIO0 flag),
                    boot counter in flash, example network key
 tests/             host unit tests (run on a PC)
@@ -108,7 +108,7 @@ Requires `gcc` on PATH (for example MSYS2 UCRT64). From the repository root:
 On Linux or macOS: `sh tests/run_tests.sh`. The same tests run automatically on GitHub for every push (GitHub Actions).
 
 ### STM32 firmware
-Open `platform/stm32/blink` in VS Code with the STM32Cube extension and run **Build**.
+Open `platform/stm32/node` in VS Code with the STM32Cube extension and run **Build**.
 
 ### Mesh node
 With `APP_MESH 1` (default) in `main.c`, every board runs the same mesh node firmware. Log of node `0E0C` talking to node `4501` (two boards, 29 Nov 2026):
@@ -167,7 +167,7 @@ Scenarios `line`, `ring`, `grid`, `dense`, `hidden`. Model, options and findings
 ### Radio link test
 Set `APP_MESH` to `0` for the two-board link test below.
 
-In `platform/stm32/blink/Core/Src/main.c` set `RADIO_ROLE_TX` to `1` for the transmitter or `0` for the receiver, build and flash each board. The receiver prints every packet to USART1 (PA9, 115200 8N1):
+In `platform/stm32/node/Core/Src/main.c` set `RADIO_ROLE_TX` to `1` for the transmitter or `0` for the receiver, build and flash each board. The receiver prints every packet to USART1 (PA9, 115200 8N1):
 ```
 RX 7 B, RSSI -48 dBm, SNR 9 dB: ping 12
 ...

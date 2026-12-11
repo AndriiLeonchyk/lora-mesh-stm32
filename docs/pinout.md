@@ -1,6 +1,6 @@
 # Pinout
 
-Single reference for every connection of one node (Blue Pill STM32F103C8T6 + RFM95W). Pins are configured in `platform/stm32/blink/blink.ioc`; do not change them without updating this file. Wiring tips and the bring-up log are in [`hardware.md`](hardware.md).
+Single reference for every connection of one node (Blue Pill STM32F103C8T6 + RFM95W). Pins are configured in `platform/stm32/node/node.ioc`; do not change them without updating this file. Wiring tips and the bring-up log are in [`hardware.md`](hardware.md).
 
 ## RFM95W (SX1276) over SPI1
 
