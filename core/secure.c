@@ -15,7 +15,9 @@ void secure_init(secure_ctx_t *s, const uint8_t key[SECURE_KEY_SIZE],
     if (s == NULL || key == NULL) {
         return;
     }
-    aes128_init(&s->aes, key);
+    if (aes_init(&s->aes, key, SECURE_KEY_SIZE) != AES_OK) {
+        return;
+    }
     secure_set_range(s, first_counter, last_counter);
 }
 

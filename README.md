@@ -17,8 +17,11 @@ Currently done:
 - SX1276 driver: SPI register access, reset, `RegVersion` check, LoRa set-up (frequency, power, SF), non-blocking transmit and continuous receive with the DIO0 interrupt, packet RSSI/SNR, behind a platform interface (`radio/sx1276.c`); STM32 port in `platform/stm32/port`
 - Radio link test firmware: one board sends `ping N` every 5 s (0.8 % duty cycle at 868.1 MHz), the other receives and logs RSSI/SNR over UART
 - Mesh node firmware (same build on every board): node address from the STM32 unique ID, random first msg_id, own broadcast every ~30 s, HELLO every ~30 s with a neighbor table, deliver / forward / drop through the mesh core, forward after a random 50-1000 ms backoff (range chosen with the simulator), 1 % duty-cycle limiter based on the computed time on air (`core/mesh_app.c`, `core/duty_cycle.c`, `core/airtime.c`)
-- AES-128 block cipher and AES-CCM authenticated encryption, checked against the FIPS-197, SP 800-38A and RFC 3610 test vectors (`core/aes128.c`, `core/ccm.c`)
-- Encrypted mesh frames (protocol v2, `SECURE_DATA`): AES-CCM with the header as authenticated data, per-sender counter, sliding-window replay protection, no plaintext downgrade, counter ranges from a boot counter in flash (`core/secure.c`, `core/replay.c`, `platform/stm32/port/boot_counter.c`); see [`docs/security.md`](docs/security.md)
+- AES-256 block cipher (AES-128 too, for the RFC 3610 vectors) and AES-CCM authenticated encryption, checked against the FIPS-197, SP 800-38A and RFC 3610 test vectors (`core/aes.c`, `core/ccm.c`)
+- Encrypted mesh frames (protocol v3, `SECURE_DATA`): AES-256-CCM with the header as authenticated data, per-sender counter, sliding-window replay protection that survives a reboot (checkpoints in flash), no plaintext downgrade, counter ranges from a boot counter in flash (`core/secure.c`, `core/replay.c`, `platform/stm32/port/boot_counter.c`, `platform/stm32/port/replay_store.c`); see [`docs/security.md`](docs/security.md)
+- Power-loss safe flash storage: two pages, write the new record before erasing the old page, CRC per record; tested with a power cut at every flash operation (`core/flash_log.c`)
+- Low power, first step: radio events by interrupt, CPU asleep (`WFI`) between events, CPU busy time in the log (`platform/stm32/port/low_power.c`, [`docs/power.md`](docs/power.md))
+- Fixes from an external code review, with the reasoning: [`docs/review-2026-12.md`](docs/review-2026-12.md)
 - Link quality statistics for range and interference tests: packet delivery ratio from sequence-number gaps, duplicates, CRC errors, RSSI/SNR average and range, noise floor (`core/link_stats.c`)
 - LoRa time-on-air calculator (`tools/lora_airtime.py`)
 - Host unit tests for all of the above
@@ -50,18 +53,20 @@ core/              mesh logic in portable C, no hardware dependency
   airtime.c/.h     LoRa time on air (integer version of the Python tool)
   duty_cycle.c/.h  1 % duty-cycle limiter (airtime budget)
   mesh_app.c/.h    mesh node: own messages, forward queue with backoff, counters
-  aes128.c/.h      AES-128 block cipher (encryption direction)
+  aes.c/.h         AES-256 / AES-128 block cipher (encryption direction)
   ccm.c/.h         AES-CCM: encryption + authentication tag
   secure.c/.h      encrypted mesh payload (counter | ciphertext | tag)
   replay.c/.h      replay protection, sliding window per sender
   neighbor.c/.h    neighbor table from HELLO frames: RSSI/SNR, link quality, timeout
+  flash_log.c/.h   power-loss safe record log in two flash pages
 radio/             SX1276 (RFM95W) driver, no MCU dependency
   sx1276_regs.h    register map
   sx1276.c/.h      register access, reset, LoRa configuration, TX/RX
 platform/stm32/
   node/            STM32CubeMX project: mesh node firmware for the Blue Pill
   port/            SX1276 platform functions on STM32 HAL (SPI1, PA4, PB0, DIO0 flag),
-                   boot counter in flash, example network key
+                   flash access, boot counter and replay checkpoints in flash,
+                   sleep between events, example network key
 tests/             host unit tests (run on a PC)
 tools/             Python helper tools
 docs/              protocol, security, hardware and requirements
@@ -81,7 +86,7 @@ Every frame has a 10-byte header, a payload and a CRC16. Multi-byte fields are l
 
 | Field | Size | Description |
 |---|---|---|
-| version | 1 B | Protocol version (1) |
+| version | 1 B | Protocol version (3) |
 | type | 1 B | DATA, ACK or HELLO |
 | src | 2 B | Address of the node that created the message |
 | dst | 2 B | Destination address, `0xFFFF` = broadcast |
@@ -207,14 +212,15 @@ Host unit tests, run on a PC:
 - `tests/test_sx1276.c`: SX1276 driver against a simulated chip (registers, FIFO, reset, sleep-only LoRa switch): SPI read/write bit, burst and FIFO access, reset and `RegVersion` check, missing chip detected, full LoRa configuration at SF7 and SF12, argument checks, NSS released after an SPI error; transmit (FIFO, payload length, TxDone on DIO0), continuous receive (packet position from `RegFifoRxCurrentAddr`, CRC error, buffer too small), RSSI/SNR formula, and an end-to-end exchange between two simulated radios
 - `tests/test_mesh.c`: deduplication cache (including eviction), deliver/forward/drop decisions, own-packet echo, packet building and `msg_id` wrap-around, reboot with the same vs a new first `msg_id`, backoff range, a 4-node multi-hop line scenario
 - `tests/test_mesh_app.c`: time on air equal to the Python tool, duty-cycle budget (including a one-hour run that stays under 1 %), node addresses from chip IDs, own message schedule, invalid frames, forward backoff and full queue, frames held back by the duty cycle, a forward waiting for duty-cycle budget not overtaken by the own message or HELLO, and a simulated line network A - B - C where every message from A reaches C through B exactly once
-- `tests/test_crypto.c`: AES-128 against FIPS-197 and SP 800-38A vectors, key expansion, AES-CCM against RFC 3610 vector #1 and vectors cross-checked with Python `cryptography` (no header, header only, multi-block, 300-byte header, tags of 4/8/16 bytes), every single-bit change of payload, header or tag rejected with the output wiped, wrong key and wrong nonce rejected, in-place operation, argument checks
-- `tests/test_secure.c`: replay window (late, duplicate, too old, eviction), seal/open round trip through the frame format, TTL change accepted while any other header change, counter, ciphertext or tag change is rejected, wrong key, nonce differs between senders, counter range exhaustion, and secure mesh nodes: delivery and forward through a relay, an outsider with another key or no encryption cannot read or inject (and is not forwarded), a recorded frame sent again after it left the duplicate cache is rejected
+- `tests/test_crypto.c`: AES-128 and AES-256 against FIPS-197 and SP 800-38A vectors, key expansion for both, AES-256-CCM vectors, AES-CCM against RFC 3610 vector #1 and vectors cross-checked with Python `cryptography` (no header, header only, multi-block, 300-byte header, tags of 4/8/16 bytes), every single-bit change of payload, header or tag rejected with the output wiped, wrong key and wrong nonce rejected, in-place operation, argument checks
+- `tests/test_secure.c`: replay window (late, duplicate, too old, eviction, checkpoint schedule, a recorded frame replayed after the receiver rebooted), seal/open round trip through the frame format, TTL change accepted while any other header change, counter, ciphertext or tag change is rejected, wrong key, nonce differs between senders, counter range exhaustion, and secure mesh nodes: delivery and forward through a relay, an outsider with another key or no encryption cannot read or inject (and is not forwarded), a recorded frame sent again after it left the duplicate cache is rejected
 - `tests/test_link_stats.c`: delivery ratio with late start, gaps, rounding, duplicates, transmitter restart, RSSI/SNR/noise averages and report text, small buffers, parsing of `ping N`
 - `tests/test_neighbor.c`: neighbor table (new / updated / repeated HELLO, lost HELLOs from sequence gaps with wrap-around, reboot not counted as loss, timeout across the tick wrap, full table replaces the oldest, argument checks) and HELLO in the node: frame format and schedule, switched off, one hop only and kept out of the duplicate cache, sent in clear with encryption on, and an A - B - C network where A and C see only B, and B forgets C after it is switched off
-
+- `tests/test_flash_log.c`: two-page flash log on a fake flash with real NOR rules: counter across many page switches, a power cut at every flash operation (counter never goes back, compacted state never lost), compaction too big, argument checks
+- `tests/test_stm32_store.c`: the STM32 boot counter and replay store on a RAM fake of the flash: page switches, update from the old single-page counter, replay table across a reboot
 - `tests/test_sim.c`: simulator radio model (hidden-node collision, partial overlap, half duplex, random loss, switched-off node) and mesh scenarios: TTL limit in a 5-node line, a ring where each message is forwarded at most once per node, copies colliding in a ring and a wider backoff fixing it, a relay that fails and comes back, deterministic runs
 
-All twelve suites pass. On hardware, two nodes exchange packets: the transmitter sends a ping every 5 s and the receiver logs every one over UART. First measurement (boards on one desk, 10 dBm): RSSI -26 to -37 dBm, SNR 8-9 dB; measured airtime of a 6-byte ping: 36 ms, as `tools/lora_airtime.py` predicts. Bring-up problems and fixes are logged in [`docs/hardware.md`](docs/hardware.md).
+All fourteen suites pass. On hardware, two nodes exchange packets: the transmitter sends a ping every 5 s and the receiver logs every one over UART. First measurement (boards on one desk, 10 dBm): RSSI -26 to -37 dBm, SNR 8-9 dB; measured airtime of a 6-byte ping: 36 ms, as `tools/lora_airtime.py` predicts. Bring-up problems and fixes are logged in [`docs/hardware.md`](docs/hardware.md).
 
 ## Roadmap
 - [x] Packet format with CRC16
@@ -234,6 +240,8 @@ All twelve suites pass. On hardware, two nodes exchange packets: the transmitter
 - [x] HELLO frames and neighbor table (host-tested; firmware prints the table)
 - [x] AES-128 and AES-CCM with official test vectors
 - [x] Encrypted packet format (protocol v2) and replay protection, host-tested
+- [x] Code review fixes: AES-256 (protocol v3), replay table kept across reboots, power-loss safe flash, sleep between events (host-tested)
+- [ ] Check the review fixes on the boards; measure the current with and without sleep
 - [x] Encrypted mesh with HELLO verified over the air on the two boards
 
 ## Limitations

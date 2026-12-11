@@ -75,6 +75,11 @@ void sx1276_port_dio0_isr(void)
     dio0_flag = 1;
 }
 
+int sx1276_port_dio0_flag(void)
+{
+    return dio0_flag;
+}
+
 int sx1276_port_dio0_pending(void)
 {
     /* Read and clear with interrupts off, so an interrupt that comes

@@ -3,12 +3,13 @@
 #ifndef MESH_SECURE_H
 #define MESH_SECURE_H
 
-/* Encrypted mesh payload (frame type MESH_TYPE_SECURE_DATA, protocol v2).
+/* Encrypted mesh payload (frame type MESH_TYPE_SECURE_DATA, protocol v3).
  *
  * Payload layout:
  *     | counter (4 B, little-endian, clear) | ciphertext | tag (8 B) |
  *
- * - AES-128-CCM with the pre-shared network key.
+ * - AES-256-CCM with the pre-shared 32-byte network key (protocol v3;
+ *   v2 used AES-128).
  * - Nonce (13 B) = src (2 B) | counter (4 B) | 7 zero bytes. The counter
  *   never repeats for one sender, so the nonce never repeats.
  * - Authenticated but not encrypted (AAD): version, type, src, dst,
@@ -18,14 +19,14 @@
 
 #include <stdint.h>
 
-#include "aes128.h"
+#include "aes.h"
 #include "packet.h"
 
 #define SECURE_COUNTER_SIZE  4u
 #define SECURE_TAG_SIZE      8u
 #define SECURE_OVERHEAD      (SECURE_COUNTER_SIZE + SECURE_TAG_SIZE)
 #define SECURE_MAX_TEXT      (MESH_MAX_PAYLOAD - SECURE_OVERHEAD)
-#define SECURE_KEY_SIZE      AES128_KEY_SIZE
+#define SECURE_KEY_SIZE      AES256_KEY_SIZE
 
 typedef enum {
     SECURE_OK            =  0,
@@ -36,7 +37,7 @@ typedef enum {
 } secure_status_t;
 
 typedef struct {
-    aes128_ctx_t aes;
+    aes_ctx_t    aes;
     uint32_t     next_counter;   /* counter for the next frame we seal */
     uint32_t     last_counter;   /* last counter allowed in this range */
 } secure_ctx_t;

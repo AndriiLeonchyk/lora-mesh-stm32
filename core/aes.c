@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 Andrii Leonchyk */
-#include "aes128.h"
+#include "aes.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -25,10 +25,13 @@ static const uint8_t sbox[256] = {
     0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16
 };
 
-/* Round constants for the key expansion: powers of 2 in GF(2^8). */
-static const uint8_t rcon[AES128_ROUNDS] = {
+/* Round constants for the key expansion: powers of 2 in GF(2^8).
+ * AES-128 uses 10 of them, AES-256 only 7. */
+static const uint8_t rcon[10] = {
     0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36
 };
+
+#define WORD_SIZE 4u
 
 /* Multiplies by 2 in GF(2^8) with the AES polynomial x^8 + x^4 + x^3 + x + 1. */
 static uint8_t xtime(uint8_t x)
@@ -36,48 +39,61 @@ static uint8_t xtime(uint8_t x)
     return (uint8_t)(((unsigned)x << 1) ^ ((x & 0x80u) ? 0x1bu : 0x00u));
 }
 
-void aes128_init(aes128_ctx_t *ctx, const uint8_t key[AES128_KEY_SIZE])
+int aes_init(aes_ctx_t *ctx, const uint8_t *key, uint32_t key_len)
 {
-    if (ctx == NULL || key == NULL) {
-        return;
+    if (ctx == NULL || key == NULL ||
+        (key_len != AES128_KEY_SIZE && key_len != AES256_KEY_SIZE)) {
+        return AES_ERR_ARGS;
     }
-    uint8_t *w = ctx->round_key;
-    memcpy(w, key, AES128_KEY_SIZE);
+    /* Nk = key length in 4-byte words (4 or 8); rounds = Nk + 6 (10 or 14). */
+    uint32_t nk_bytes = key_len;
+    ctx->rounds = (uint8_t)(key_len / WORD_SIZE + 6u);
+    uint32_t total = ((uint32_t)ctx->rounds + 1u) * AES_BLOCK_SIZE;
 
-    /* Each new 4-byte word = previous word XOR the word 4 positions back;
-     * every 4th word is first rotated, substituted and XORed with rcon. */
-    for (size_t i = AES128_KEY_SIZE; i < sizeof(ctx->round_key); i += 4u) {
+    uint8_t *w = ctx->round_key;
+    memcpy(w, key, key_len);
+
+    /* Each new 4-byte word = previous word XOR the word Nk positions back.
+     * Every Nk-th word is first rotated, substituted and XORed with rcon.
+     * AES-256 only: the word in the middle of each Nk group (i % Nk == 4)
+     * is also substituted, without rotation (FIPS-197, section 5.2). */
+    for (uint32_t i = nk_bytes; i < total; i += WORD_SIZE) {
         uint8_t t[4] = { w[i - 4u], w[i - 3u], w[i - 2u], w[i - 1u] };
-        if (i % AES128_KEY_SIZE == 0u) {
+        if (i % nk_bytes == 0u) {
             uint8_t first = t[0];
-            t[0] = (uint8_t)(sbox[t[1]] ^ rcon[i / AES128_KEY_SIZE - 1u]);
+            t[0] = (uint8_t)(sbox[t[1]] ^ rcon[i / nk_bytes - 1u]);
             t[1] = sbox[t[2]];
             t[2] = sbox[t[3]];
             t[3] = sbox[first];
+        } else if (nk_bytes == AES256_KEY_SIZE && i % nk_bytes == 16u) {
+            for (uint32_t j = 0; j < WORD_SIZE; j++) {
+                t[j] = sbox[t[j]];
+            }
         }
-        for (size_t j = 0; j < 4u; j++) {
-            w[i + j] = (uint8_t)(w[i + j - AES128_KEY_SIZE] ^ t[j]);
+        for (uint32_t j = 0; j < WORD_SIZE; j++) {
+            w[i + j] = (uint8_t)(w[i + j - nk_bytes] ^ t[j]);
         }
     }
+    return AES_OK;
 }
 
-static void add_round_key(uint8_t s[AES128_BLOCK_SIZE], const uint8_t *rk)
+static void add_round_key(uint8_t s[AES_BLOCK_SIZE], const uint8_t *rk)
 {
-    for (size_t i = 0; i < AES128_BLOCK_SIZE; i++) {
+    for (size_t i = 0; i < AES_BLOCK_SIZE; i++) {
         s[i] ^= rk[i];
     }
 }
 
-static void sub_bytes(uint8_t s[AES128_BLOCK_SIZE])
+static void sub_bytes(uint8_t s[AES_BLOCK_SIZE])
 {
-    for (size_t i = 0; i < AES128_BLOCK_SIZE; i++) {
+    for (size_t i = 0; i < AES_BLOCK_SIZE; i++) {
         s[i] = sbox[s[i]];
     }
 }
 
 /* The state is stored column by column: s[4 * column + row].
  * Row r is rotated left by r positions. */
-static void shift_rows(uint8_t s[AES128_BLOCK_SIZE])
+static void shift_rows(uint8_t s[AES_BLOCK_SIZE])
 {
     uint8_t t;
     /* row 1: left by 1 */
@@ -90,7 +106,7 @@ static void shift_rows(uint8_t s[AES128_BLOCK_SIZE])
 }
 
 /* Each column is multiplied by the fixed matrix [2 3 1 1; 1 2 3 1; 1 1 2 3; 3 1 1 2]. */
-static void mix_columns(uint8_t s[AES128_BLOCK_SIZE])
+static void mix_columns(uint8_t s[AES_BLOCK_SIZE])
 {
     for (size_t c = 0; c < 4u; c++) {
         uint8_t *col = &s[4u * c];
@@ -103,32 +119,32 @@ static void mix_columns(uint8_t s[AES128_BLOCK_SIZE])
     }
 }
 
-void aes128_encrypt_block(const aes128_ctx_t *ctx,
-                          const uint8_t in[AES128_BLOCK_SIZE],
-                          uint8_t out[AES128_BLOCK_SIZE])
+void aes_encrypt_block(const aes_ctx_t *ctx,
+                       const uint8_t in[AES_BLOCK_SIZE],
+                       uint8_t out[AES_BLOCK_SIZE])
 {
-    if (ctx == NULL || in == NULL || out == NULL) {
-        return;
+    if (ctx == NULL || in == NULL || out == NULL || ctx->rounds == 0u) {
+        return;                        /* not initialized, or wiped */
     }
-    uint8_t s[AES128_BLOCK_SIZE];
-    memcpy(s, in, AES128_BLOCK_SIZE);
+    uint8_t s[AES_BLOCK_SIZE];
+    memcpy(s, in, AES_BLOCK_SIZE);
 
     add_round_key(s, ctx->round_key);
-    for (size_t round = 1; round < AES128_ROUNDS; round++) {
+    for (size_t round = 1; round < ctx->rounds; round++) {
         sub_bytes(s);
         shift_rows(s);
         mix_columns(s);
-        add_round_key(s, &ctx->round_key[round * AES128_BLOCK_SIZE]);
+        add_round_key(s, &ctx->round_key[round * AES_BLOCK_SIZE]);
     }
     /* The last round has no MixColumns. */
     sub_bytes(s);
     shift_rows(s);
-    add_round_key(s, &ctx->round_key[AES128_ROUNDS * AES128_BLOCK_SIZE]);
+    add_round_key(s, &ctx->round_key[(size_t)ctx->rounds * AES_BLOCK_SIZE]);
 
-    memcpy(out, s, AES128_BLOCK_SIZE);
+    memcpy(out, s, AES_BLOCK_SIZE);
 }
 
-void aes128_wipe(aes128_ctx_t *ctx)
+void aes_wipe(aes_ctx_t *ctx)
 {
     if (ctx != NULL) {
         /* volatile, so the compiler does not drop the "useless" writes. */
@@ -136,5 +152,6 @@ void aes128_wipe(aes128_ctx_t *ctx)
         for (size_t i = 0; i < sizeof(ctx->round_key); i++) {
             p[i] = 0;
         }
+        ctx->rounds = 0;
     }
 }

@@ -21,10 +21,13 @@ static int failures = 0;
         }                                                            \
     } while (0)
 
-static const uint8_t KEY[16]   = { 0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87,
-                                   0x98, 0xA9, 0xBA, 0xCB, 0xDC, 0xED, 0xFE, 0x0F };
-static const uint8_t OTHER[16] = { 0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87,
-                                   0x98, 0xA9, 0xBA, 0xCB, 0xDC, 0xED, 0xFE, 0x0E };
+/* AES-256 network keys (32 bytes); OTHER differs in the last bit only. */
+static const uint8_t KEY[SECURE_KEY_SIZE] = {
+    0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xA9, 0xBA, 0xCB, 0xDC, 0xED, 0xFE, 0x0F,
+    0x0F, 0x1E, 0x2D, 0x3C, 0x4B, 0x5A, 0x69, 0x78, 0x87, 0x96, 0xA5, 0xB4, 0xC3, 0xD2, 0xE1, 0xF0 };
+static const uint8_t OTHER[SECURE_KEY_SIZE] = {
+    0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xA9, 0xBA, 0xCB, 0xDC, 0xED, 0xFE, 0x0F,
+    0x0F, 0x1E, 0x2D, 0x3C, 0x4B, 0x5A, 0x69, 0x78, 0x87, 0x96, 0xA5, 0xB4, 0xC3, 0xD2, 0xE1, 0xF1 };
 
 /* 1 if needle occurs in buf (memmem is not standard C). */
 static int contains(const uint8_t *buf, size_t len, const char *needle)
@@ -88,6 +91,118 @@ static mesh_packet_t make_header(uint16_t src, uint16_t msg_id)
     p.msg_id = msg_id;
     p.ttl = 3;
     return p;
+}
+
+/* Writes every due checkpoint into a fake "flash" table (src -> highest),
+ * as the STM32 port does after each received frame. */
+#define FAKE_FLASH_MAX 16u
+typedef struct {
+    replay_checkpoint_t cp[FAKE_FLASH_MAX];
+    uint32_t n;
+    uint32_t writes;
+} fake_store_t;
+
+static void store_due(replay_t *r, fake_store_t *f)
+{
+    replay_checkpoint_t due[REPLAY_MAX_SENDERS];
+    uint32_t n = replay_due(r, due, REPLAY_MAX_SENDERS);
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t j = 0;
+        while (j < f->n && f->cp[j].src != due[i].src) {
+            j++;
+        }
+        if (j == f->n && f->n < FAKE_FLASH_MAX) {
+            f->n++;
+        }
+        f->cp[j] = due[i];
+        f->writes++;
+        replay_mark_saved(r, due[i].src, due[i].highest);
+    }
+}
+
+static void test_replay_checkpoint_schedule(void)
+{
+    replay_t r;
+    replay_checkpoint_t due[REPLAY_MAX_SENDERS];
+    replay_init(&r);
+
+    CHECK(replay_due(&r, due, REPLAY_MAX_SENDERS) == 0u);
+    CHECK(replay_check(&r, 0x0A, 100) == REPLAY_ACCEPT);
+    /* A new sender is saved at once. */
+    CHECK(replay_due(&r, due, REPLAY_MAX_SENDERS) == 1u);
+    CHECK(due[0].src == 0x0A && due[0].highest == 100u);
+    replay_mark_saved(&r, 0x0A, 100);
+    CHECK(replay_due(&r, due, REPLAY_MAX_SENDERS) == 0u);
+
+    /* Then only every REPLAY_SAVE_STEP counters (fewer flash writes). */
+    for (uint32_t c = 101; c < 100u + REPLAY_SAVE_STEP; c++) {
+        CHECK(replay_check(&r, 0x0A, c) == REPLAY_ACCEPT);
+        CHECK(replay_due(&r, due, REPLAY_MAX_SENDERS) == 0u);
+    }
+    CHECK(replay_check(&r, 0x0A, 100u + REPLAY_SAVE_STEP) == REPLAY_ACCEPT);
+    CHECK(replay_due(&r, due, REPLAY_MAX_SENDERS) == 1u);
+    CHECK(replay_all(&r, due, REPLAY_MAX_SENDERS) == 1u);
+}
+
+/* The case from the code review: the receiver reboots, its RAM table is
+ * empty, and an attacker plays frames recorded before the reboot. */
+static void test_replay_survives_receiver_reboot(void)
+{
+    fake_store_t flash;
+    memset(&flash, 0, sizeof(flash));
+    replay_t before;
+    replay_init(&before);
+    for (uint32_t c = 1000; c <= 1050u; c++) {
+        CHECK(replay_check(&before, 0x0A, c) == REPLAY_ACCEPT);
+        store_due(&before, &flash);
+    }
+    CHECK(replay_check(&before, 0x0B, 7) == REPLAY_ACCEPT);
+    store_due(&before, &flash);
+    /* 52 frames, but only a few flash writes. */
+    CHECK(flash.writes <= 2u + 51u / REPLAY_SAVE_STEP + 1u);
+
+    /* Reboot: an empty table would accept everything again. */
+    replay_t empty;
+    replay_init(&empty);
+    CHECK(replay_check(&empty, 0x0A, 1050) == REPLAY_ACCEPT);
+
+    /* With the checkpoints loaded, no recorded frame gets in. */
+    replay_t after;
+    replay_init(&after);
+    for (uint32_t i = 0; i < flash.n; i++) {
+        replay_restore(&after, flash.cp[i].src, flash.cp[i].highest);
+    }
+    for (uint32_t c = 1000; c <= 1050u; c++) {
+        CHECK(replay_check(&after, 0x0A, c) != REPLAY_ACCEPT);
+    }
+    CHECK(replay_check(&after, 0x0B, 7) != REPLAY_ACCEPT);
+
+    /* The price: a few new frames right after the reboot are dropped too,
+     * fewer than REPLAY_SAVE_STEP; then the sender gets through. */
+    uint32_t dropped = 0;
+    uint32_t c = 1051;
+    while (replay_check(&after, 0x0A, c) != REPLAY_ACCEPT) {
+        dropped++;
+        c++;
+    }
+    CHECK(dropped < REPLAY_SAVE_STEP);
+    CHECK(replay_check(&after, 0x0A, c + 1u) == REPLAY_ACCEPT);
+}
+
+static void test_replay_restore_edges(void)
+{
+    replay_t r;
+    replay_init(&r);
+    /* A checkpoint never moves a sender back. */
+    CHECK(replay_check(&r, 0x0C, 500) == REPLAY_ACCEPT);
+    replay_restore(&r, 0x0C, 100);
+    CHECK(replay_check(&r, 0x0C, 501) == REPLAY_ACCEPT);
+    /* Near the end of the counter space: no wrap to small numbers. */
+    replay_restore(&r, 0x0D, UINT32_MAX - 2u);
+    CHECK(replay_check(&r, 0x0D, 5) != REPLAY_ACCEPT);
+    CHECK(replay_check(&r, 0x0D, UINT32_MAX) != REPLAY_ACCEPT);
+    replay_restore(NULL, 1, 1);                       /* no crash */
+    CHECK(replay_due(NULL, NULL, 0) == 0u);
 }
 
 static void test_seal_open_roundtrip(void)
@@ -361,6 +476,9 @@ int main(void)
 {
     test_replay_window();
     test_replay_eviction();
+    test_replay_checkpoint_schedule();
+    test_replay_survives_receiver_reboot();
+    test_replay_restore_edges();
     test_seal_open_roundtrip();
     test_nonce_differs_between_senders();
     test_tampering_rejected_ttl_allowed();

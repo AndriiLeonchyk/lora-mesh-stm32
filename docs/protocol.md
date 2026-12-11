@@ -1,4 +1,4 @@
-# Mesh protocol (v2)
+# Mesh protocol (v3)
 
 Status: frame format, deduplication, forwarding, duty-cycle limiting, AES-CCM encryption with replay protection, and HELLO with a neighbor table are implemented and unit-tested on a PC (`core/`). The mesh node firmware runs on two boards (plain DATA verified on hardware; encrypted frames and HELLO verified in host tests). ACK is not implemented yet.
 
@@ -10,7 +10,7 @@ All multi-byte fields are little-endian.
 
 | Field | Size | Description |
 |---|---|---|
-| version | 1 byte | Protocol version (currently 2) |
+| version | 1 byte | Protocol version (currently 3) |
 | type | 1 byte | 0x01 DATA, 0x02 ACK, 0x03 HELLO, 0x04 SECURE_DATA (since v2) |
 | src | 2 bytes | Original sender address |
 | dst | 2 bytes | Destination address; 0xFFFF = broadcast |
@@ -68,22 +68,22 @@ Neighbor table (`core/neighbor.c`):
 - A neighbor not heard for `neighbor_timeout_ms` (default 100 s, about 3 missed HELLOs) is removed. When the table is full, the neighbor heard longest ago is replaced.
 - The table is reported in the firmware log (`NEIGHBORS ...` after the `NODE` line). Forwarding does not use it yet; it is the basis for smarter flooding or routing later.
 
-## Encrypted frames (SECURE_DATA, v2)
+## Encrypted frames (SECURE_DATA, v3)
 
-Version history: v1 had DATA, ACK and HELLO. v2 added type 0x04 SECURE_DATA; a v1 node rejects v2 frames by version, so all nodes must run the same version.
+Version history: v1 had DATA, ACK and HELLO. v2 added type 0x04 SECURE_DATA with AES-128. v3 (Dec 2026) keeps the same frame layout but uses AES-256 with a 32-byte network key, after a code review. A node rejects frames of another version, so all nodes must run the same version (a v2 node would otherwise count every v3 frame as an authentication failure).
 
 Payload of a SECURE_DATA frame:
 
 | Field | Size | Description |
 |---|---|---|
 | counter | 4 bytes | Sender's frame counter, little-endian, in clear |
-| ciphertext | 0..231 bytes | AES-128-CCM encrypted text |
+| ciphertext | 0..231 bytes | AES-256-CCM encrypted text |
 | tag | 8 bytes | CCM authentication tag (MIC) |
 
-- Cipher: AES-128-CCM (NIST SP 800-38C, RFC 3610) with a pre-shared network key, tag length 8, L = 2 (`core/aes128.c`, `core/ccm.c`, `core/secure.c`).
+- Cipher: AES-256-CCM (NIST SP 800-38C, RFC 3610) with a pre-shared 32-byte network key, tag length 8, L = 2 (`core/aes.c`, `core/ccm.c`, `core/secure.c`).
 - Nonce (13 bytes): `src` (2, big-endian) | `counter` (4, big-endian) | 7 zero bytes. It must never repeat for one key, so a sender never reuses a counter.
 - Authenticated header (AAD, 9 bytes): `version`, `type`, `src` (LE), `dst` (LE), `msg_id` (LE), `len`. `ttl` is **not** included because every relay decrements it.
-- Counter ranges: on STM32 a boot counter in flash gives boot N the counters `N << 16 .. (N << 16) | 0xFFFF`. When a range is used up the node takes the next boot value; sealing never goes past the range.
+- Counter ranges: on STM32 a boot counter in flash gives boot N the counters `N << 16 .. (N << 16) | 0xFFFF`. When a range is used up the node takes the next boot value; sealing never goes past the range. The boot counter is stored power-loss safe in two flash pages (`core/flash_log.c`): the new value is written before an old page is erased.
 - Frame CRC16 is kept: it rejects radio noise cheaply before any AES work.
 
 Receive order (`core/mesh_app.c`):
@@ -91,7 +91,7 @@ Receive order (`core/mesh_app.c`):
 1. CRC and format (`mesh_packet_parse`).
 2. SECURE_DATA: verify the tag and decrypt. Failure: drop, do **not** forward, and do not touch the duplicate cache (forged frames must not block real ones). With encryption on, plain DATA frames are dropped (no downgrade).
 3. Duplicate / own / TTL checks (`mesh_node_handle_rx`), as in v1.
-4. Replay check on (`src`, `counter`): a 32-counter sliding window per sender for the 16 most recently active senders (`core/replay.c`). An old frame that has left the duplicate cache is caught here.
+4. Replay check on (`src`, `counter`): a 32-counter sliding window per sender for the 16 most recently active senders (`core/replay.c`). An old frame that has left the duplicate cache is caught here. The window survives a reboot of the receiver: checkpoints go to flash every 16 counters per sender and are loaded at start (`platform/stm32/port/replay_store.c`).
 5. Deliver the decrypted text and/or forward the frame unchanged except for `ttl` and the CRC.
 
 Relays hold the network key, so they forward only authentic frames. Limitations are listed in [`security.md`](security.md).

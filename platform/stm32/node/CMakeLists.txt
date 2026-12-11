@@ -54,12 +54,16 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/airtime.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/duty_cycle.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/mesh_app.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/aes128.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/aes.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/ccm.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/replay.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/secure.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/neighbor.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../../core/flash_log.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../port/boot_counter.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../port/flash_port.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../port/replay_store.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../port/low_power.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../port/sx1276_port.c
 )
 
@@ -85,4 +89,4 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
 
     # Add user defined libraries
 )
-target_link_options(${CMAKE_PROJECT_NAME} PRIVATE -fno-use-linker-plugin)
+target_link_options(${CMAKE_PROJECT_NAME} PRIVATE -fno-use-linker-plugin)

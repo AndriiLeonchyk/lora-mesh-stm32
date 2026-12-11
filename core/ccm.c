@@ -5,7 +5,7 @@
 #include <string.h>
 
 #define CCM_L          2u        /* bytes for the payload length */
-#define B              AES128_BLOCK_SIZE
+#define B              AES_BLOCK_SIZE
 
 static int tag_len_ok(size_t tag_len)
 {
@@ -23,7 +23,7 @@ static void counter_block(uint8_t a[B], const uint8_t nonce[CCM_NONCE_SIZE], uin
 
 /* CBC-MAC state: x = AES(x XOR block), one 16-byte block at a time. */
 typedef struct {
-    const aes128_ctx_t *aes;
+    const aes_ctx_t *aes;
     uint8_t x[B];
     uint8_t buf[B];
     size_t  fill;            /* bytes waiting in buf */
@@ -34,7 +34,7 @@ static void mac_block(cbc_mac_t *m)
     for (size_t j = 0; j < B; j++) {
         m->x[j] ^= m->buf[j];
     }
-    aes128_encrypt_block(m->aes, m->x, m->x);
+    aes_encrypt_block(m->aes, m->x, m->x);
     m->fill = 0;
 }
 
@@ -58,7 +58,7 @@ static void mac_pad(cbc_mac_t *m)
 }
 
 /* Computes the raw CBC-MAC T (before encryption with S_0). */
-static void compute_mac(const aes128_ctx_t *aes, const uint8_t nonce[CCM_NONCE_SIZE],
+static void compute_mac(const aes_ctx_t *aes, const uint8_t nonce[CCM_NONCE_SIZE],
                         const uint8_t *aad, size_t aad_len,
                         const uint8_t *msg, size_t len, size_t tag_len,
                         uint8_t mac[B])
@@ -92,14 +92,14 @@ static void compute_mac(const aes128_ctx_t *aes, const uint8_t nonce[CCM_NONCE_S
 }
 
 /* XORs data with the key stream AES(A_1), AES(A_2), ... (CTR mode). */
-static void ctr_crypt(const aes128_ctx_t *aes, const uint8_t nonce[CCM_NONCE_SIZE],
+static void ctr_crypt(const aes_ctx_t *aes, const uint8_t nonce[CCM_NONCE_SIZE],
                       const uint8_t *in, uint8_t *out, size_t len)
 {
     uint8_t a[B], s[B];
     uint16_t counter = 1;
     for (size_t off = 0; off < len; off += B, counter++) {
         counter_block(a, nonce, counter);
-        aes128_encrypt_block(aes, a, s);
+        aes_encrypt_block(aes, a, s);
         size_t n = (len - off < B) ? (len - off) : B;
         for (size_t i = 0; i < n; i++) {
             out[off + i] = (uint8_t)(in[off + i] ^ s[i]);
@@ -108,18 +108,18 @@ static void ctr_crypt(const aes128_ctx_t *aes, const uint8_t nonce[CCM_NONCE_SIZ
 }
 
 /* tag = first tag_len bytes of (T XOR AES(A_0)). */
-static void finish_tag(const aes128_ctx_t *aes, const uint8_t nonce[CCM_NONCE_SIZE],
+static void finish_tag(const aes_ctx_t *aes, const uint8_t nonce[CCM_NONCE_SIZE],
                        const uint8_t mac[B], uint8_t *tag, size_t tag_len)
 {
     uint8_t a0[B], s0[B];
     counter_block(a0, nonce, 0);
-    aes128_encrypt_block(aes, a0, s0);
+    aes_encrypt_block(aes, a0, s0);
     for (size_t i = 0; i < tag_len; i++) {
         tag[i] = (uint8_t)(mac[i] ^ s0[i]);
     }
 }
 
-static int args_ok(const aes128_ctx_t *aes, const uint8_t *nonce,
+static int args_ok(const aes_ctx_t *aes, const uint8_t *nonce,
                    const uint8_t *aad, size_t aad_len,
                    const uint8_t *in, const uint8_t *out, size_t len,
                    const uint8_t *tag, size_t tag_len)
@@ -129,7 +129,7 @@ static int args_ok(const aes128_ctx_t *aes, const uint8_t *nonce,
            ((in != NULL && out != NULL) || len == 0u) && len <= CCM_MAX_PAYLOAD;
 }
 
-int ccm_encrypt(const aes128_ctx_t *aes, const uint8_t nonce[CCM_NONCE_SIZE],
+int ccm_encrypt(const aes_ctx_t *aes, const uint8_t nonce[CCM_NONCE_SIZE],
                 const uint8_t *aad, size_t aad_len,
                 const uint8_t *plaintext, size_t len,
                 uint8_t *ciphertext, uint8_t *tag, size_t tag_len)
@@ -145,7 +145,7 @@ int ccm_encrypt(const aes128_ctx_t *aes, const uint8_t nonce[CCM_NONCE_SIZE],
     return CCM_OK;
 }
 
-int ccm_decrypt(const aes128_ctx_t *aes, const uint8_t nonce[CCM_NONCE_SIZE],
+int ccm_decrypt(const aes_ctx_t *aes, const uint8_t nonce[CCM_NONCE_SIZE],
                 const uint8_t *aad, size_t aad_len,
                 const uint8_t *ciphertext, size_t len,
                 const uint8_t *tag, size_t tag_len,

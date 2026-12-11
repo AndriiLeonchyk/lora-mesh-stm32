@@ -16,4 +16,8 @@ const sx1276_hal_t *sx1276_port_hal(void);
 void sx1276_port_dio0_isr(void);
 int sx1276_port_dio0_pending(void);
 
+/* 1 if the DIO0 interrupt flag is set. Does not clear it (for the idle
+ * check in low_power.c, called with interrupts off). */
+int sx1276_port_dio0_flag(void);
+
 #endif /* SX1276_PORT_H */

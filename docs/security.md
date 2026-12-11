@@ -1,17 +1,19 @@
 # Security
 
-Status: AES-128-CCM encryption with replay protection is implemented in `core/` and covered by host tests (`tests/test_crypto.c`, `tests/test_secure.c`). It runs in the mesh firmware (`MESH_ENCRYPT 1`) and was verified over the air on two boards (2 Dec 2026): 10 m through two walls, 27 minutes, no authentication or replay drops (see `docs/hardware.md`).
+Status: AES-256-CCM encryption with replay protection is implemented in `core/` and covered by host tests (`tests/test_crypto.c`, `tests/test_secure.c`, `tests/test_flash_log.c`, `tests/test_stm32_store.c`). It runs in the mesh firmware (`MESH_ENCRYPT 1`). The AES-128 version was verified over the air on two boards (2 Dec 2026): 10 m through two walls, 27 minutes, no authentication or replay drops (see `docs/hardware.md`). The changes of 11 Dec 2026 (AES-256, replay table in flash, power-safe flash writes) come from a code review and are tested on the PC; they still have to be checked on the boards.
 
 ## What is protected
 
 | Threat | Protection |
 |---|---|
-| Someone listens to the radio | Message text is encrypted (AES-128 in CTR mode inside CCM) |
+| Someone listens to the radio | Message text is encrypted (AES-256 in CTR mode inside CCM) |
 | Someone sends forged messages | 8-byte CCM tag over the header and text; frames without a valid tag are dropped and not forwarded |
 | Someone changes a frame in transit (destination, sender, msg_id, text) | Same tag: any changed bit is detected (tested for every bit of a frame) |
 | Someone records a valid frame and sends it again later | Per-sender counter, 32-counter sliding window (`core/replay.c`) |
+| ... and sends it after the RECEIVER was reset (empty table in RAM) | Replay checkpoints in flash, loaded at start (`platform/stm32/port/replay_store.c`); see below |
 | Someone sends unencrypted DATA frames to get around encryption | Dropped when encryption is on |
 | Nonce reuse after a reset | Counter range from a boot counter in flash (`platform/stm32/port/boot_counter.c`) |
+| Nonce reuse after a power cut while the boot counter is written | Two flash pages: the new value is written before the old page is erased (`core/flash_log.c`); tested with a power cut at every flash operation |
 
 ## What is not protected (known limitations)
 
@@ -21,8 +23,9 @@ Status: AES-128-CCM encryption with replay protection is implemented in `core/` 
 - **HELLO frames are not authenticated**: they are sent in clear, so nodes find each other even before keys match, and they cost no encryption counters. An attacker can fake a neighbor or inflate its link quality in the neighbor table. Today the table is only reported, not used for forwarding, so this does not redirect traffic; before routing decisions use it, HELLOs must be sealed like SECURE_DATA.
 - **One shared network key**: a captured node exposes the key for the whole network, and nodes cannot be revoked one by one. A product would use per-node keys and key rotation.
 - **Full chip erase resets the boot counter** (it lives in the last flash page): the node then reuses counter ranges, and so nonces, of earlier boots with the same key. Neighbors that still remember its higher counters reject its first frames as replays until they are restarted. Seen on the boards on 2 Dec 2026 (`boot 1` after an erase). After a full erase, change the key or restart all nodes.
+- **Frames lost after a receiver reboot**: checkpoints are written every 16 counters per sender, not on every frame (flash wear). After a reset the node treats everything up to checkpoint + 15 as seen, so no recorded frame gets in, but up to 15 new frames of each sender are dropped too. A smaller step means fewer lost frames and more flash writes.
 - **Replay table size**: 16 senders. If more than 16 senders are active, the least recently used one is forgotten and one of its old frames could be accepted once more.
-- **Educational AES**: written from FIPS-197 and checked against the official vectors, but not hardened (table look-ups are not constant-time). A product would use a vetted library (mbedTLS) or the AES hardware of STM32L4/WL.
+- **Educational AES**: AES-256 (and AES-128 for the RFC 3610 test vectors) written from FIPS-197 and checked against the official vectors, but not hardened (table look-ups are not constant-time). A product would use a vetted library (mbedTLS) or the AES hardware of STM32L4/WL.
 - **Key in flash**: anyone with an ST-Link can read it unless readout protection is on (below).
 
 ## Keys

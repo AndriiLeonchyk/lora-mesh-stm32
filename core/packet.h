@@ -7,8 +7,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* v2 added MESH_TYPE_SECURE_DATA (encrypted payload, see secure.h). */
-#define MESH_PROTOCOL_VERSION 2
+/* v2 added MESH_TYPE_SECURE_DATA (encrypted payload, see secure.h).
+ * v3 switched SECURE_DATA from AES-128 to AES-256 (same frame layout). */
+#define MESH_PROTOCOL_VERSION 3
 #define MESH_ADDR_BROADCAST   0xFFFF
 
 #define MESH_HEADER_SIZE      10

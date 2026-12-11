@@ -3,7 +3,8 @@
 #ifndef MESH_CCM_H
 #define MESH_CCM_H
 
-/* AES-128-CCM authenticated encryption (NIST SP 800-38C, RFC 3610).
+/* AES-CCM authenticated encryption (NIST SP 800-38C, RFC 3610), with an
+ * AES-128 or AES-256 key (the mesh uses AES-256).
  *
  * One call does two things:
  *   - encrypts the payload (CTR mode: AES of a counter, XORed in);
@@ -18,7 +19,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "aes128.h"
+#include "aes.h"
 
 #define CCM_NONCE_SIZE    13u
 #define CCM_TAG_MIN       4u
@@ -35,14 +36,14 @@ typedef enum {
 /* Encrypts len bytes of plaintext into ciphertext (may be the same buffer)
  * and writes tag_len bytes of tag. aad = data that is authenticated but
  * sent in clear (our packet header). */
-int ccm_encrypt(const aes128_ctx_t *aes, const uint8_t nonce[CCM_NONCE_SIZE],
+int ccm_encrypt(const aes_ctx_t *aes, const uint8_t nonce[CCM_NONCE_SIZE],
                 const uint8_t *aad, size_t aad_len,
                 const uint8_t *plaintext, size_t len,
                 uint8_t *ciphertext, uint8_t *tag, size_t tag_len);
 
 /* Checks the tag and decrypts. On CCM_ERR_AUTH the output is zeroed, so
  * forged data is never used by mistake. */
-int ccm_decrypt(const aes128_ctx_t *aes, const uint8_t nonce[CCM_NONCE_SIZE],
+int ccm_decrypt(const aes_ctx_t *aes, const uint8_t nonce[CCM_NONCE_SIZE],
                 const uint8_t *aad, size_t aad_len,
                 const uint8_t *ciphertext, size_t len,
                 const uint8_t *tag, size_t tag_len,

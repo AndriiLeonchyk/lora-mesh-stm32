@@ -26,6 +26,7 @@
 
 #include "link_stats.h"
 #include "boot_counter.h"
+#include "low_power.h"
 #include "mesh_app.h"
 /* Network key: mesh_key.h (not in Git) if present, else the public example. */
 #if defined(__has_include)
@@ -37,6 +38,7 @@
 #else
 #include "mesh_key.example.h"
 #endif
+#include "replay_store.h"
 #include "sx1276.h"
 #include "sx1276_port.h"
 
@@ -70,9 +72,18 @@
  * ~0.6 %, room for more neighbors and for forwarding. */
 #define OWN_PERIOD_MS      30000u
 #define TX_TIMEOUT_MS      1000u   /* SF7, 20 bytes takes about 60 ms */
-/* The receiver also asks the radio every 100 ms whether a packet came in,
- * so it still works if the DIO0 interrupt line is not connected. */
+/* Link test: the receiver also asks the radio every 100 ms whether a
+ * packet came in, so it still works if the DIO0 interrupt line is not
+ * connected. */
 #define RX_POLL_MS         100u
+/* Mesh: radio events come from the DIO0 interrupt; the CPU sleeps in
+ * between (LOW_POWER_IDLE). The poll is only a slow safety net in case an
+ * interrupt is lost, not the main way to get packets. */
+#define MESH_RX_POLL_MS    1000u
+#define LOW_POWER_IDLE     1       /* mesh: sleep (WFI) when there is nothing to do */
+/* Replay table checkpoints: checked once a second, written to flash only
+ * when a sender moved REPLAY_SAVE_STEP counters (see replay_store.h). */
+#define REPLAY_SAVE_CHECK_MS 1000u
 /* Link statistics on the receiver: one "STATS" line after this many pings
  * (20 pings = about 100 s), and a noise floor reading every second. */
 #define STATS_WINDOW       20u
@@ -396,6 +407,12 @@ static void mesh_report(void)
            (unsigned long)c->dropped_auth, (unsigned long)c->dropped_replay,
            (unsigned long)c->dropped_plain);
   log_line(line);
+#if LOW_POWER_IDLE
+  uint32_t busy = low_power_busy_permille();
+  snprintf(line, sizeof(line), "CPU busy %lu.%lu %% (asleep the rest)\r\n",
+           (unsigned long)(busy / 10u), (unsigned long)(busy % 10u));
+  log_line(line);
+#endif
 
   /* Neighbor table: who this node hears directly, from their HELLOs. */
   uint32_t now = HAL_GetTick();
@@ -434,7 +451,9 @@ static int mesh_use_counter_range(int rc, uint32_t boot)
   }
   uint32_t first = boot << 16;
   if (!app.secure_on) {
-    static const uint8_t key[SECURE_KEY_SIZE] = MESH_NETWORK_KEY;
+    static const uint8_t key[] = MESH_NETWORK_KEY;
+    /* An old 16-byte (AES-128) key must not be zero-padded silently. */
+    _Static_assert(sizeof(key) == SECURE_KEY_SIZE, "MESH_NETWORK_KEY must be 32 bytes (AES-256)");
     mesh_app_enable_security(&app, key, first, first | 0xFFFFu);
   } else {
     mesh_app_set_counter_range(&app, first, first | 0xFFFFu);
@@ -466,8 +485,8 @@ static void mesh_loop(void)
   static uint32_t last_report_ms;
   uint32_t now = HAL_GetTick();
 
-  /* Radio events: the DIO0 interrupt flag, or polling every 100 ms. */
-  if (sx1276_port_dio0_pending() || now - last_poll_ms >= RX_POLL_MS) {
+  /* Radio events: the DIO0 interrupt flag (or, rarely, the safety poll). */
+  if (sx1276_port_dio0_pending() || now - last_poll_ms >= MESH_RX_POLL_MS) {
     last_poll_ms = now;
     mesh_radio_event();
   }
@@ -478,6 +497,15 @@ static void mesh_loop(void)
 #if MESH_ENCRYPT
   if (app.secure_on && mesh_app_counters_left(&app) == 0u) {
     mesh_new_counter_range();      /* about once a week at one message per 10 s */
+  }
+  static uint32_t last_replay_save_ms;
+  static uint8_t  replay_store_ok = 1;
+  if (app.secure_on && replay_store_ok && now - last_replay_save_ms >= REPLAY_SAVE_CHECK_MS) {
+    last_replay_save_ms = now;
+    if (replay_store_save_due(&app.replay) != REPLAY_STORE_OK) {
+      replay_store_ok = 0;         /* report once, then keep running from RAM */
+      log_line("Replay checkpoint write failed: table kept in RAM only\r\n");
+    }
   }
 #endif
   mesh_try_send(now);
@@ -544,6 +572,9 @@ int main(void)
   MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
   log_reset_cause();
+#if APP_MESH && LOW_POWER_IDLE
+  low_power_init();
+#endif
   /* Reset the SX1276, check RegVersion == 0x12 and configure LoRa
    * (868.1 MHz, SF7, 10 dBm). */
   sx1276_config_t radio_cfg = sx1276_default_config();
@@ -572,7 +603,15 @@ int main(void)
              (unsigned)addr, (unsigned)app.node.next_msg_id);
     log_line(msg);
 #if MESH_ENCRYPT
-    mesh_use_counter_range(boot_rc, boot);
+    if (mesh_use_counter_range(boot_rc, boot)) {
+      /* Replay table from flash: frames recorded before this reset are
+       * still rejected (see replay_store.h). */
+      uint32_t loaded = 0;
+      int rs = replay_store_load(&app.replay, &loaded);
+      snprintf(msg, sizeof(msg), "Replay table: %lu sender(s) from flash, status %d\r\n",
+               (unsigned long)loaded, rs);
+      log_line(msg);
+    }
 #else
     (void)boot_rc;
 #endif
@@ -602,6 +641,9 @@ int main(void)
 
 #if APP_MESH
     mesh_loop();
+#if LOW_POWER_IDLE
+    low_power_idle();
+#endif
 #else
     /* Events from the radio: the interrupt only set a flag. */
     if (sx1276_port_dio0_pending()) {

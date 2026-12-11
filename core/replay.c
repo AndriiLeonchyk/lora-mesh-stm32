@@ -49,6 +49,8 @@ replay_result_t replay_check(replay_t *r, uint16_t src, uint32_t counter)
         e->highest = counter;
         e->bitmap = 1u;
         e->last_use = r->clock;
+        e->saved = 0;
+        e->saved_valid = 0;            /* checkpoint the new sender soon */
         return REPLAY_ACCEPT;
     }
 
@@ -72,4 +74,86 @@ replay_result_t replay_check(replay_t *r, uint16_t src, uint32_t counter)
     e->bitmap |= bit;                      /* late but new: accept once */
     e->last_use = r->clock;
     return REPLAY_ACCEPT;
+}
+
+/* ---- Persistence ---- */
+
+static uint32_t collect(const replay_t *r, replay_checkpoint_t *out, uint32_t max, int only_due)
+{
+    if (r == NULL || out == NULL) {
+        return 0;
+    }
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < REPLAY_MAX_SENDERS && n < max; i++) {
+        const replay_entry_t *e = &r->entry[i];
+        if (!e->used) {
+            continue;
+        }
+        if (only_due && e->saved_valid && e->highest - e->saved < REPLAY_SAVE_STEP) {
+            continue;
+        }
+        out[n].src = e->src;
+        out[n].highest = e->highest;
+        n++;
+    }
+    return n;
+}
+
+uint32_t replay_due(const replay_t *r, replay_checkpoint_t *out, uint32_t max)
+{
+    return collect(r, out, max, 1);
+}
+
+uint32_t replay_all(const replay_t *r, replay_checkpoint_t *out, uint32_t max)
+{
+    return collect(r, out, max, 0);
+}
+
+static replay_entry_t *find(replay_t *r, uint16_t src)
+{
+    for (uint32_t i = 0; i < REPLAY_MAX_SENDERS; i++) {
+        if (r->entry[i].used && r->entry[i].src == src) {
+            return &r->entry[i];
+        }
+    }
+    return NULL;
+}
+
+void replay_mark_saved(replay_t *r, uint16_t src, uint32_t highest)
+{
+    if (r == NULL) {
+        return;
+    }
+    replay_entry_t *e = find(r, src);
+    if (e != NULL && (!e->saved_valid || highest > e->saved)) {
+        e->saved = highest;
+        e->saved_valid = 1;
+    }
+}
+
+void replay_restore(replay_t *r, uint16_t src, uint32_t highest)
+{
+    if (r == NULL) {
+        return;
+    }
+    /* Counters up to checkpoint + step - 1 may have been accepted before
+     * the reset; saturate instead of wrapping around. */
+    uint32_t seen = (highest > UINT32_MAX - (REPLAY_SAVE_STEP - 1u))
+                    ? UINT32_MAX : highest + (REPLAY_SAVE_STEP - 1u);
+    int is_new = 0;
+    replay_entry_t *e = entry_for(r, src, &is_new);
+    r->clock++;
+    if (!is_new && e->highest >= seen) {
+        return;                        /* the table already knows more */
+    }
+    e->used = 1;
+    e->src = src;
+    e->highest = seen;
+    e->bitmap = 0xFFFFFFFFu;           /* the whole window counts as seen */
+    e->last_use = r->clock;
+    /* The flash already holds this checkpoint, nothing to save again. */
+    if (!e->saved_valid || highest > e->saved) {
+        e->saved = highest;
+    }
+    e->saved_valid = 1;
 }

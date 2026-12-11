@@ -40,5 +40,8 @@ Single reference for every connection of one node (Blue Pill STM32F103C8T6 + RFM
 
 | Address | Use |
 |---|---|
-| 0x08000000 – 0x0800FBFF | Firmware (about 32 KB used) |
-| 0x0800FC00 – 0x0800FFFF | Boot counter (last 1 KB page), see `platform/stm32/port/boot_counter.c`. A full chip erase resets it |
+| 0x08000000 – 0x0800EFFF | Firmware (about 32 KB used; must end before 0x0800F000, checked at start) |
+| 0x0800F000 – 0x0800F7FF | Replay checkpoints, pages A / B (`platform/stm32/port/replay_store.c`) |
+| 0x0800F800 – 0x0800FFFF | Boot counter, pages A / B (`platform/stm32/port/boot_counter.c`). A full chip erase resets it |
+
+Both stores use `core/flash_log.c`: records are appended, and a page is erased only when the other page already holds the newest data, so a power cut cannot lose it. Addresses: `platform/stm32/port/flash_port.h`.
