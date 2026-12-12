@@ -136,18 +136,68 @@ static void test_hello_stamped_after_expiry_time_is_kept(void)
 static void test_full_table_replaces_oldest(void)
 {
     neighbor_table_t t;
-    neighbor_init(&t, 1000000);
+    neighbor_init(&t, 10000);
     for (uint16_t i = 0; i < NEIGHBOR_MAX; i++) {
         CHECK(neighbor_on_hello(&t, (uint16_t)(0x0100 + i), 1, -80, 0, 1000u + i) == NEIGHBOR_NEW);
     }
     neighbor_on_hello(&t, 0x0100, 2, -80, 0, 5000);   /* 0x0100 is fresh again */
 
-    /* A ninth neighbor replaces the one heard longest ago: 0x0101. */
-    CHECK(neighbor_on_hello(&t, 0x0200, 1, -80, 0, 6000) == NEIGHBOR_NEW);
+    /* Every entry was heard less than half the timeout (5 s) ago: a ninth
+     * node is not stored, nobody is pushed out. */
+    CHECK(neighbor_on_hello(&t, 0x0200, 1, -80, 0, 6000) == NEIGHBOR_TABLE_FULL);
+    CHECK(neighbor_find(&t, 0x0200) == NULL);
+    CHECK(neighbor_find(&t, 0x0101) != NULL);
+
+    /* 0x0101 has now been silent for 6 s: it is replaced. */
+    CHECK(neighbor_on_hello(&t, 0x0200, 1, -80, 0, 7002) == NEIGHBOR_NEW);
     CHECK(neighbor_count(&t) == NEIGHBOR_MAX);
     CHECK(neighbor_find(&t, 0x0101) == NULL);
     CHECK(neighbor_find(&t, 0x0100) != NULL);
     CHECK(neighbor_find(&t, 0x0200) != NULL);
+}
+
+/* HELLOs from made-up addresses must not push real neighbors out. */
+static void test_fake_hellos_do_not_flush_table(void)
+{
+    neighbor_table_t t;
+    neighbor_init(&t, 100000);
+    for (uint16_t i = 0; i < NEIGHBOR_MAX; i++) {
+        neighbor_on_hello(&t, (uint16_t)(0x0100 + i), 1, -80, 0, 0);
+    }
+    /* Real neighbors send a HELLO every 30 s, an attacker every second. */
+    uint16_t fake = 0x7000;
+    for (uint32_t now = 1000; now <= 120000; now += 1000) {
+        CHECK(neighbor_on_hello(&t, fake++, 1, -60, 0, now) == NEIGHBOR_TABLE_FULL);
+        if (now % 30000u == 0u) {
+            for (uint16_t i = 0; i < NEIGHBOR_MAX; i++) {
+                neighbor_on_hello(&t, (uint16_t)(0x0100 + i), (uint16_t)(1 + now / 30000u),
+                                  -80, 0, now);
+            }
+        }
+    }
+    for (uint16_t i = 0; i < NEIGHBOR_MAX; i++) {
+        CHECK(neighbor_find(&t, (uint16_t)(0x0100 + i)) != NULL);
+    }
+}
+
+/* HELLOs are never forwarded, so a HELLO with our own address comes from
+ * another node that has the same address. */
+static void test_hello_with_own_address_is_a_conflict(void)
+{
+    mesh_app_config_t cfg = mesh_app_default_config();
+    mesh_app_t a, twin;
+    mesh_app_init(&a, 0x00A0, 1, &cfg, 0);
+    mesh_app_init(&twin, 0x00A0, 2, &cfg, 0);
+    uint8_t frame[MESH_MAX_FRAME_SIZE];
+    uint8_t len = 0;
+    mesh_app_tx_kind_t kind = MESH_APP_TX_OWN;
+    twin.next_own_ms = 100000u;
+    CHECK(mesh_app_poll(&twin, 5000, frame, &len, &kind) == 1 && kind == MESH_APP_TX_HELLO);
+    mesh_app_rx_t rx;
+    CHECK(mesh_app_on_frame(&a, frame, len, -70, 5, 5000, &rx) == MESH_APP_RX_DROPPED);
+    CHECK(rx.reason == MESH_DROP_OWN);
+    CHECK(a.cnt.addr_conflicts == 1);
+    CHECK(neighbor_count(&a.neighbors) == 0);
 }
 
 static void test_invalid_arguments(void)
@@ -357,6 +407,8 @@ int main(void)
     test_reboot_is_not_counted_as_loss();
     test_expiry_and_tick_wrap();
     test_full_table_replaces_oldest();
+    test_fake_hellos_do_not_flush_table();
+    test_hello_with_own_address_is_a_conflict();
     test_hello_stamped_after_expiry_time_is_kept();
     test_invalid_arguments();
     test_hello_frame_format();

@@ -18,7 +18,7 @@ Currently done:
 - Radio link test firmware: one board sends `ping N` every 5 s (0.8 % duty cycle at 868.1 MHz), the other receives and logs RSSI/SNR over UART
 - Mesh node firmware (same build on every board): node address from the STM32 unique ID, random first msg_id, own broadcast every ~30 s, HELLO every ~30 s with a neighbor table, deliver / forward / drop through the mesh core, forward after a random 50-1000 ms backoff (range chosen with the simulator), 1 % duty-cycle limiter based on the computed time on air (`core/mesh_app.c`, `core/duty_cycle.c`, `core/airtime.c`)
 - AES-256 block cipher (AES-128 too, for the RFC 3610 vectors) and AES-CCM authenticated encryption, checked against the FIPS-197, SP 800-38A and RFC 3610 test vectors (`core/aes.c`, `core/ccm.c`)
-- Encrypted mesh frames (protocol v3, `SECURE_DATA`): AES-256-CCM with the header as authenticated data, per-sender counter, sliding-window replay protection that survives a reboot (checkpoints in flash), no plaintext downgrade, counter ranges from a boot counter in flash (`core/secure.c`, `core/replay.c`, `platform/stm32/port/boot_counter.c`, `platform/stm32/port/replay_store.c`); see [`docs/security.md`](docs/security.md)
+- Encrypted mesh frames (protocol v4, `SECURE_DATA`): AES-256-CCM with the header as authenticated data, per-sender counter and a node id from the chip UID in the nonce, sliding-window replay protection that survives a reboot (checkpoints in flash), no plaintext downgrade (fails closed if encryption cannot start), counter ranges from a boot counter in flash (`core/secure.c`, `core/replay.c`, `platform/stm32/port/boot_counter.c`, `platform/stm32/port/replay_store.c`); see [`docs/security.md`](docs/security.md)
 - Power-loss safe flash storage: two pages, write the new record before erasing the old page, CRC per record; tested with a power cut at every flash operation (`core/flash_log.c`)
 - Low power, first step: radio events by interrupt, CPU asleep (`WFI`) between events, CPU busy time in the log (`platform/stm32/port/low_power.c`, [`docs/power.md`](docs/power.md))
 - Fixes from an external code review, with the reasoning: [`docs/review-2026-12.md`](docs/review-2026-12.md)
@@ -86,7 +86,7 @@ Every frame has a 10-byte header, a payload and a CRC16. Multi-byte fields are l
 
 | Field | Size | Description |
 |---|---|---|
-| version | 1 B | Protocol version (3) |
+| version | 1 B | Protocol version (4) |
 | type | 1 B | DATA, ACK or HELLO |
 | src | 2 B | Address of the node that created the message |
 | dst | 2 B | Destination address, `0xFFFF` = broadcast |
@@ -241,6 +241,7 @@ All fourteen suites pass. On hardware, two nodes exchange packets: the transmitt
 - [x] AES-128 and AES-CCM with official test vectors
 - [x] Encrypted packet format (protocol v2) and replay protection, host-tested
 - [x] Code review fixes: AES-256 (protocol v3), replay table kept across reboots, power-loss safe flash, sleep between events (host-tested)
+- [x] Second review: node id in the nonce (protocol v4), fail closed without encryption, no flash wear on a failed counter refill, duty cycle uses the real radio settings, replays kept out of the duplicate cache, neighbor table protected from fake HELLOs (host-tested)
 - [ ] Check the review fixes on the boards; measure the current with and without sleep
 - [x] Encrypted mesh with HELLO verified over the air on the two boards
 

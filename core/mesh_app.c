@@ -75,6 +75,27 @@ void mesh_app_enable_security(mesh_app_t *app, const uint8_t key[SECURE_KEY_SIZE
     app->secure_on = 1;
 }
 
+void mesh_app_require_security(mesh_app_t *app)
+{
+    if (app != NULL) {
+        app->secure_required = 1;
+    }
+}
+
+void mesh_app_set_node_id(mesh_app_t *app, uint32_t node_id)
+{
+    if (app != NULL) {
+        secure_set_node_id(&app->sec, node_id);
+    }
+}
+
+void mesh_app_tx_failed(mesh_app_t *app)
+{
+    if (app != NULL) {
+        app->cnt.tx_failed++;
+    }
+}
+
 uint32_t mesh_app_counters_left(const mesh_app_t *app)
 {
     return (app != NULL && app->secure_on) ? secure_remaining(&app->sec) : 0u;
@@ -105,7 +126,11 @@ static mesh_app_rx_result_t handle_hello(mesh_app_t *app, mesh_app_rx_t *r,
 {
     r->result = MESH_APP_RX_DROPPED;
     if (r->pkt.src == app->node.addr) {
-        app->cnt.dropped_own++;          /* another node uses our address */
+        /* HELLOs are never forwarded, so this one is not our own echo:
+         * another node has the same address. The platform should report
+         * it (nonces stay apart thanks to the node id, see secure.h). */
+        app->cnt.dropped_own++;
+        app->cnt.addr_conflicts++;
         r->reason = MESH_DROP_OWN;
         return r->result;
     }
@@ -114,6 +139,9 @@ static mesh_app_rx_result_t handle_hello(mesh_app_t *app, mesh_app_rx_t *r,
     if (r->neighbor == NEIGHBOR_ERR_ARGS) {
         r->reason = MESH_DROP_INVALID;   /* src 0x0000 or broadcast */
         return r->result;
+    }
+    if (r->neighbor == NEIGHBOR_TABLE_FULL) {
+        app->cnt.neighbors_full++;       /* real neighbors keep their place */
     }
     app->cnt.hello_rx++;
     r->hello = 1;
@@ -161,7 +189,7 @@ mesh_app_rx_result_t mesh_app_on_frame(mesh_app_t *app, const uint8_t *frame,
         }
         r->secure = 1;
         r->text = app->rx_text;
-    } else if (r->pkt.type == MESH_TYPE_DATA && app->secure_on) {
+    } else if (r->pkt.type == MESH_TYPE_DATA && (app->secure_on || app->secure_required)) {
         /* An attacker must not get around encryption by sending in clear. */
         app->cnt.dropped_plain++;
         r->app_reason = MESH_APP_DROP_PLAINTEXT;
@@ -169,19 +197,22 @@ mesh_app_rx_result_t mesh_app_on_frame(mesh_app_t *app, const uint8_t *frame,
         return r->result;
     }
 
-    mesh_packet_t *fwd = &app->work;
-    r->actions = mesh_node_handle_rx(&app->node, &r->pkt, fwd, &r->reason);
-
-    /* A recent copy is caught as a duplicate above; an old frame recorded
-     * and sent again later is caught here by its counter. */
-    if (r->actions != MESH_ACTION_DROP && r->secure &&
+    /* Replay check BEFORE the duplicate cache: a replayed frame must not
+     * enter the cache (a burst of replays would push real entries out).
+     * Frames the mesh core drops anyway (ttl 0, our own echo, a recent
+     * copy that is still in the cache) are left to it, so that they
+     * neither use up a counter nor count as replays. */
+    if (r->secure && r->pkt.ttl != 0u && r->pkt.src != app->node.addr &&
+        !mesh_dedup_contains(&app->node.seen, r->pkt.src, r->pkt.msg_id) &&
         replay_check(&app->replay, r->pkt.src, r->counter) != REPLAY_ACCEPT) {
         app->cnt.dropped_replay++;
         r->app_reason = MESH_APP_DROP_REPLAY;
-        r->actions = MESH_ACTION_DROP;
         r->result = MESH_APP_RX_DROPPED;
         return r->result;
     }
+
+    mesh_packet_t *fwd = &app->work;
+    r->actions = mesh_node_handle_rx(&app->node, &r->pkt, fwd, &r->reason);
 
     if (r->actions == MESH_ACTION_DROP) {
         switch (r->reason) {
@@ -319,11 +350,26 @@ int mesh_app_poll(mesh_app_t *app, uint32_t now_ms, uint8_t *frame,
     return 0;
 }
 
+static void schedule_next_own(mesh_app_t *app, uint32_t now_ms)
+{
+    app->next_own_ms = now_ms + app->cfg.period_ms +
+                       next_random(app) % (app->cfg.jitter_ms + 1u);
+}
+
 /* Our own periodic message ("msg N"), encrypted if security is on. */
 static int poll_own(mesh_app_t *app, uint32_t now_ms, uint8_t *frame, uint8_t *len)
 {
     if (!time_reached(now_ms, app->next_own_ms)) {
         return 0;
+    }
+    /* No counters left (the platform must give a new range), or security
+     * is required but could not be switched on: skip this message (fail
+     * closed, never fall back to plaintext). Counted once per message. */
+    if ((app->secure_required && !app->secure_on) ||
+        (app->secure_on && secure_remaining(&app->sec) == 0u)) {
+        app->cnt.seal_failed++;
+        schedule_next_own(app, now_ms);
+        return POLL_NOTHING;
     }
     char text[24];
     int tlen = snprintf(text, sizeof(text), "msg %lu", (unsigned long)app->own_counter);
@@ -332,10 +378,6 @@ static int poll_own(mesh_app_t *app, uint32_t now_ms, uint8_t *frame, uint8_t *l
     }
     uint32_t overhead = app->secure_on ? SECURE_OVERHEAD : 0u;
     uint8_t frame_len = (uint8_t)(MESH_HEADER_SIZE + overhead + (uint32_t)tlen + MESH_CRC_SIZE);
-    if (app->secure_on && secure_remaining(&app->sec) == 0u) {
-        app->cnt.seal_failed++;            /* platform must give a new counter range */
-        return 0;
-    }
     if (!duty_allows(app, now_ms, frame_len)) {
         return POLL_BLOCKED;               /* try again on a later poll */
     }
@@ -358,8 +400,7 @@ static int poll_own(mesh_app_t *app, uint32_t now_ms, uint8_t *frame, uint8_t *l
     *len = (uint8_t)n;
     app->own_counter++;
     app->cnt.own_sent++;
-    app->next_own_ms = now_ms + app->cfg.period_ms +
-                       next_random(app) % (app->cfg.jitter_ms + 1u);
+    schedule_next_own(app, now_ms);
     return POLL_SENT;
 }
 

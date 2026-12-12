@@ -1,4 +1,4 @@
-# Mesh protocol (v3)
+# Mesh protocol (v4)
 
 Status: frame format, deduplication, forwarding, duty-cycle limiting, AES-CCM encryption with replay protection, and HELLO with a neighbor table are implemented and unit-tested on a PC (`core/`). The mesh node firmware runs on two boards (plain DATA verified on hardware; encrypted frames and HELLO verified in host tests). ACK is not implemented yet.
 
@@ -10,14 +10,14 @@ All multi-byte fields are little-endian.
 
 | Field | Size | Description |
 |---|---|---|
-| version | 1 byte | Protocol version (currently 3) |
+| version | 1 byte | Protocol version (currently 4) |
 | type | 1 byte | 0x01 DATA, 0x02 ACK, 0x03 HELLO, 0x04 SECURE_DATA (since v2) |
 | src | 2 bytes | Original sender address |
 | dst | 2 bytes | Destination address; 0xFFFF = broadcast |
 | msg_id | 2 bytes | Message ID, unique per sender; used for deduplication |
 | ttl | 1 byte | Remaining hops |
 | len | 1 byte | Payload length in bytes |
-| payload | 0..243 bytes | Data; for SECURE_DATA see below (up to 231 bytes of text) |
+| payload | 0..243 bytes | Data; for SECURE_DATA see below (up to 227 bytes of text) |
 | crc16 | 2 bytes | CRC16-CCITT (poly 0x1021, init 0xFFFF) over header + payload |
 
 Header is 10 bytes, CRC is 2 bytes, so the maximum payload without encryption is 255 - 12 = 243 bytes.
@@ -65,23 +65,25 @@ Neighbor table (`core/neighbor.c`):
 - Up to 8 neighbors (`NEIGHBOR_MAX`): address, RSSI and SNR of the last HELLO, first and last seen time, HELLOs heard and missed.
 - **Missed HELLOs** come from gaps in the sequence numbers (with wrap-around 65535 → 0). A jump of more than 16 or a step back means the neighbor rebooted with a new random start; it is not counted as loss. Link quality = heard / (heard + missed). This measures the link from the neighbor to us; the other direction is measured by the neighbor.
 - The same sequence number twice (`NEIGHBOR_REPEATED`) refreshes the signal values but is not counted.
-- A neighbor not heard for `neighbor_timeout_ms` (default 100 s, about 3 missed HELLOs) is removed. When the table is full, the neighbor heard longest ago is replaced.
+- A neighbor not heard for `neighbor_timeout_ms` (default 100 s, about 3 missed HELLOs) is removed. When the table is full, the neighbor heard longest ago is replaced, but only if it has been silent for more than half the timeout; otherwise the new node is not stored (`NEIGHBOR_TABLE_FULL`). HELLOs are not authenticated, so this keeps HELLOs from made-up addresses from pushing real neighbors out.
+- A HELLO that carries our own address cannot be our echo (HELLOs are never forwarded): another node has the same address. It is counted as an address conflict and the firmware logs `ADDRESS CONFLICT`.
 - The table is reported in the firmware log (`NEIGHBORS ...` after the `NODE` line). Forwarding does not use it yet; it is the basis for smarter flooding or routing later.
 
-## Encrypted frames (SECURE_DATA, v3)
+## Encrypted frames (SECURE_DATA, v4)
 
-Version history: v1 had DATA, ACK and HELLO. v2 added type 0x04 SECURE_DATA with AES-128. v3 (Dec 2026) keeps the same frame layout but uses AES-256 with a 32-byte network key, after a code review. A node rejects frames of another version, so all nodes must run the same version (a v2 node would otherwise count every v3 frame as an authentication failure).
+Version history: v1 had DATA, ACK and HELLO. v2 added type 0x04 SECURE_DATA with AES-128. v3 (Dec 2026) keeps the same frame layout but uses AES-256 with a 32-byte network key, after a code review. v4 (Dec 2026) adds a 4-byte node id to the payload and the nonce, so two nodes whose 16-bit addresses collide never share a nonce (every boot counter starts at 1, so `src` + counter alone could repeat on two boards). A node rejects frames of another version, so all nodes must run the same version (an older node would otherwise count every new frame as an authentication failure).
 
 Payload of a SECURE_DATA frame:
 
 | Field | Size | Description |
 |---|---|---|
 | counter | 4 bytes | Sender's frame counter, little-endian, in clear |
-| ciphertext | 0..231 bytes | AES-256-CCM encrypted text |
+| node id | 4 bytes | Sender's node id (hash of the 96-bit chip UID), little-endian, in clear |
+| ciphertext | 0..227 bytes | AES-256-CCM encrypted text |
 | tag | 8 bytes | CCM authentication tag (MIC) |
 
 - Cipher: AES-256-CCM (NIST SP 800-38C, RFC 3610) with a pre-shared 32-byte network key, tag length 8, L = 2 (`core/aes.c`, `core/ccm.c`, `core/secure.c`).
-- Nonce (13 bytes): `src` (2, big-endian) | `counter` (4, big-endian) | 7 zero bytes. It must never repeat for one key, so a sender never reuses a counter.
+- Nonce (13 bytes): `src` (2, big-endian) | `counter` (4, big-endian) | `node id` (4, big-endian) | 3 zero bytes. It must never repeat for one key, so a sender never reuses a counter, and the node id separates nodes that share an address. The node id is not in the AAD, but it is in the nonce: a changed id gives a wrong tag.
 - Authenticated header (AAD, 9 bytes): `version`, `type`, `src` (LE), `dst` (LE), `msg_id` (LE), `len`. `ttl` is **not** included because every relay decrements it.
 - Counter ranges: on STM32 a boot counter in flash gives boot N the counters `N << 16 .. (N << 16) | 0xFFFF`. When a range is used up the node takes the next boot value; sealing never goes past the range. The boot counter is stored power-loss safe in two flash pages (`core/flash_log.c`): the new value is written before an old page is erased.
 - Frame CRC16 is kept: it rejects radio noise cheaply before any AES work.
@@ -89,9 +91,9 @@ Payload of a SECURE_DATA frame:
 Receive order (`core/mesh_app.c`):
 
 1. CRC and format (`mesh_packet_parse`).
-2. SECURE_DATA: verify the tag and decrypt. Failure: drop, do **not** forward, and do not touch the duplicate cache (forged frames must not block real ones). With encryption on, plain DATA frames are dropped (no downgrade).
-3. Duplicate / own / TTL checks (`mesh_node_handle_rx`), as in v1.
-4. Replay check on (`src`, `counter`): a 32-counter sliding window per sender for the 16 most recently active senders (`core/replay.c`). An old frame that has left the duplicate cache is caught here. The window survives a reboot of the receiver: checkpoints go to flash every 16 counters per sender and are loaded at start (`platform/stm32/port/replay_store.c`).
+2. SECURE_DATA: verify the tag and decrypt. Failure: drop, do **not** forward, and do not touch the duplicate cache (forged frames must not block real ones). With encryption on, or required by the firmware (`mesh_app_require_security`), plain DATA frames are dropped (no downgrade).
+3. Replay check on (`src`, `counter`): a 32-counter sliding window per sender for the 16 most recently active senders (`core/replay.c`). An old frame that has left the duplicate cache is caught here. It runs **before** the duplicate cache, so replayed frames never enter the cache and cannot push real entries out. Frames the next step drops anyway (`ttl` 0, our own echo, a copy still in the cache) skip it, so a copy with a lowered TTL cannot use up the counter of the real frame. The window survives a reboot of the receiver: checkpoints go to flash every 16 counters per sender and are loaded at start (`platform/stm32/port/replay_store.c`).
+4. Duplicate / own / TTL checks (`mesh_node_handle_rx`), as in v1.
 5. Deliver the decrypted text and/or forward the frame unchanged except for `ttl` and the CRC.
 
 Relays hold the network key, so they forward only authentic frames. Limitations are listed in [`security.md`](security.md).

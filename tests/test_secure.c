@@ -213,7 +213,7 @@ static void test_seal_open_roundtrip(void)
     const char *msg = "msg 5";
     CHECK(secure_seal(&s, &p, (const uint8_t *)msg, 5) == SECURE_OK);
     CHECK(p.len == 5 + SECURE_OVERHEAD);
-    CHECK(memcmp(&p.payload[SECURE_COUNTER_SIZE], msg, 5) != 0);   /* not readable */
+    CHECK(memcmp(&p.payload[SECURE_HEADER_SIZE], msg, 5) != 0);    /* not readable */
     CHECK(p.payload[0] == 0x00 && p.payload[2] == 0x07);           /* counter 0x00070000 */
 
     /* Through the radio and back: the frame survives serialization. */
@@ -242,7 +242,40 @@ static void test_nonce_differs_between_senders(void)
     mesh_packet_t p2 = make_header(0x0002, 7);
     CHECK(secure_seal(&s1, &p1, (const uint8_t *)"same text", 9) == SECURE_OK);
     CHECK(secure_seal(&s2, &p2, (const uint8_t *)"same text", 9) == SECURE_OK);
-    CHECK(memcmp(&p1.payload[SECURE_COUNTER_SIZE], &p2.payload[SECURE_COUNTER_SIZE], 9) != 0);
+    CHECK(memcmp(&p1.payload[SECURE_HEADER_SIZE], &p2.payload[SECURE_HEADER_SIZE], 9) != 0);
+}
+
+static void test_nonce_differs_with_same_address(void)
+{
+    /* Every node's boot counter starts at 1, so two boards whose 16-bit
+     * addresses collide would use the same src + counter. The node id
+     * (from the 96-bit UID) must still keep their key streams apart. */
+    secure_ctx_t s1, s2;
+    secure_init(&s1, KEY, 0x00010000u, 0x0001FFFFu);
+    secure_init(&s2, KEY, 0x00010000u, 0x0001FFFFu);
+    uint32_t id1 = secure_node_id_from_uid(0x00470031u, 0x31385104u, 0x30393834u);
+    uint32_t id2 = secure_node_id_from_uid(0x00470032u, 0x31385104u, 0x30393834u);
+    CHECK(id1 != id2);
+    secure_set_node_id(&s1, id1);
+    secure_set_node_id(&s2, id2);
+    mesh_packet_t p1 = make_header(0x4501, 7);
+    mesh_packet_t p2 = make_header(0x4501, 7);
+    CHECK(secure_seal(&s1, &p1, (const uint8_t *)"same text", 9) == SECURE_OK);
+    CHECK(secure_seal(&s2, &p2, (const uint8_t *)"same text", 9) == SECURE_OK);
+    CHECK(memcmp(&p1.payload[SECURE_HEADER_SIZE], &p2.payload[SECURE_HEADER_SIZE], 9) != 0);
+
+    /* The id travels in the frame: any node with the key can open both. */
+    secure_ctx_t r;
+    secure_init(&r, KEY, 0x00050000u, 0x0005FFFFu);
+    uint8_t text[SECURE_MAX_TEXT];
+    uint8_t len = 0;
+    uint32_t counter = 0;
+    CHECK(secure_open(&r, &p1, text, &len, &counter) == SECURE_OK && len == 9);
+    CHECK(secure_open(&r, &p2, text, &len, &counter) == SECURE_OK && len == 9);
+
+    /* The id is in the nonce: changing it in the air breaks the tag. */
+    p1.payload[SECURE_COUNTER_SIZE] ^= 0x01u;
+    CHECK(secure_open(&r, &p1, text, &len, &counter) == SECURE_ERR_AUTH);
 }
 
 static void test_tampering_rejected_ttl_allowed(void)
@@ -467,9 +500,95 @@ static void test_counter_exhaustion_stops_sending(void)
     a.next_own_ms = 2000;
     CHECK(mesh_app_poll(&a, 2000, frame, &len, &kind) == 0);   /* refuses */
     CHECK(a.cnt.seal_failed == 1);
+    /* Counted once per skipped message, not on every poll. */
+    for (uint32_t t = 2001; t < 2100; t++) {
+        CHECK(mesh_app_poll(&a, t, frame, &len, &kind) == 0);
+    }
+    CHECK(a.cnt.seal_failed == 1);
 
     mesh_app_set_counter_range(&a, 0x00010000u, 0x0001FFFFu);  /* new boot range */
-    CHECK(mesh_app_poll(&a, 2001, frame, &len, &kind) == 1);
+    CHECK(mesh_app_poll(&a, a.next_own_ms, frame, &len, &kind) == 1);
+    CHECK(kind == MESH_APP_TX_OWN);
+}
+
+static void test_required_security_fails_closed(void)
+{
+    /* Encryption is required, but the key could not be switched on (e.g.
+     * the boot counter in flash failed): no plaintext goes out or in. */
+    mesh_app_t a, plain;
+    make_node(&a, 0x00A0, NULL, 0);
+    mesh_app_require_security(&a);
+    make_node(&plain, 0x00E2, NULL, 0);
+    uint8_t frame[MESH_MAX_FRAME_SIZE];
+    uint8_t len;
+    mesh_app_tx_kind_t kind;
+
+    for (uint32_t k = 0; k < 3; k++) {
+        a.next_own_ms = 1000u + k;
+        CHECK(mesh_app_poll(&a, 1000u + k, frame, &len, &kind) == 0);
+    }
+    CHECK(a.cnt.own_sent == 0 && a.cnt.seal_failed == 3);
+
+    mesh_app_rx_t rx;
+    len = own_frame(&plain, 2000, frame);
+    CHECK(mesh_app_on_frame(&a, frame, len, 0, 0, 2000, &rx) == MESH_APP_RX_DROPPED);
+    CHECK(rx.app_reason == MESH_APP_DROP_PLAINTEXT);
+    CHECK(mesh_app_queued(&a) == 0);
+}
+
+static void test_replay_does_not_enter_duplicate_cache(void)
+{
+    /* A burst of replayed frames must not push real entries out of the
+     * duplicate cache. */
+    mesh_app_t a, b;
+    make_node(&a, 0x00A0, KEY, 1);
+    make_node(&b, 0x00B0, KEY, 2);
+    mesh_app_rx_t rx;
+    uint8_t recorded[MESH_MAX_FRAME_SIZE];
+    uint8_t rec_len = own_frame(&a, 1000, recorded);
+
+    /* B sees the frame, then forgets it from the cache (40 other frames). */
+    CHECK(mesh_app_on_frame(&b, recorded, rec_len, 0, 0, 1000, &rx) == MESH_APP_RX_HANDLED);
+    uint8_t frame[MESH_MAX_FRAME_SIZE];
+    static mesh_app_t others[10];
+    for (uint16_t i = 0; i < 10; i++) {
+        make_node(&others[i], (uint16_t)(0x0100 + i), KEY, 5);
+    }
+    for (uint32_t k = 0; k < 40; k++) {
+        uint8_t len = own_frame(&others[k % 10], 2000 + k, frame);
+        mesh_app_on_frame(&b, frame, len, 0, 0, 2000 + k, &rx);
+    }
+    mesh_packet_t pkt;
+    CHECK(mesh_packet_parse(recorded, rec_len, &pkt) == MESH_OK);
+    CHECK(!mesh_dedup_contains(&b.node.seen, pkt.src, pkt.msg_id));
+
+    /* The replay is dropped and does NOT go back into the cache. */
+    CHECK(mesh_app_on_frame(&b, recorded, rec_len, 0, 0, 3000, &rx) == MESH_APP_RX_DROPPED);
+    CHECK(rx.app_reason == MESH_APP_DROP_REPLAY);
+    CHECK(!mesh_dedup_contains(&b.node.seen, pkt.src, pkt.msg_id));
+
+    /* A copy with ttl 0 (TTL is not under the tag) must not use up the
+     * counter: the real frame that comes after it is still accepted. */
+    uint8_t fresh[MESH_MAX_FRAME_SIZE];
+    uint8_t fresh_len = own_frame(&a, 4000, fresh);
+    mesh_packet_t p0;
+    CHECK(mesh_packet_parse(fresh, fresh_len, &p0) == MESH_OK);
+    p0.ttl = 0;
+    uint8_t zero[MESH_MAX_FRAME_SIZE];
+    int n = mesh_packet_serialize(&p0, zero, sizeof(zero));
+    CHECK(n > 0);
+    CHECK(mesh_app_on_frame(&b, zero, (uint8_t)n, 0, 0, 4000, &rx) == MESH_APP_RX_DROPPED);
+    CHECK(rx.app_reason == MESH_APP_DROP_NONE);
+    CHECK(mesh_app_on_frame(&b, fresh, fresh_len, 0, 0, 4001, &rx) == MESH_APP_RX_HANDLED);
+}
+
+static void test_tx_failed_is_counted(void)
+{
+    mesh_app_t a;
+    make_node(&a, 0x00A0, KEY, 1);
+    mesh_app_tx_failed(&a);
+    mesh_app_tx_failed(NULL);
+    CHECK(a.cnt.tx_failed == 1);
 }
 
 int main(void)
@@ -487,6 +606,10 @@ int main(void)
     test_outsider_cannot_read_or_inject();
     test_recorded_frame_replayed_later();
     test_counter_exhaustion_stops_sending();
+    test_nonce_differs_with_same_address();
+    test_required_security_fails_closed();
+    test_replay_does_not_enter_duplicate_cache();
+    test_tx_failed_is_counted();
 
     if (failures == 0) {
         printf("test_secure: all tests passed\n");

@@ -298,7 +298,11 @@ static void mesh_radio_event(void)
   static mesh_app_rx_t rx;         /* ~300 bytes: keep it off the 1 KB stack */
   mesh_app_on_frame(&app, data, info.len, info.rssi_dbm, info.snr_db, HAL_GetTick(), &rx);
 
-  if (rx.result == MESH_APP_RX_HANDLED && rx.hello) {
+  if (rx.result == MESH_APP_RX_DROPPED && rx.pkt.type == MESH_TYPE_HELLO &&
+      rx.reason == MESH_DROP_OWN) {
+    snprintf(line, sizeof(line), "ADDRESS CONFLICT: HELLO #%u from another node with our address %04X\r\n",
+             (unsigned)rx.pkt.msg_id, (unsigned)rx.pkt.src);
+  } else if (rx.result == MESH_APP_RX_HANDLED && rx.hello) {
     snprintf(line, sizeof(line), "RX HELLO from %04X #%u, RSSI %d SNR %d%s\r\n",
              (unsigned)rx.pkt.src, (unsigned)rx.pkt.msg_id, (int)info.rssi_dbm,
              (int)info.snr_db, rx.neighbor == NEIGHBOR_NEW ? ": new neighbor" : "");
@@ -366,6 +370,7 @@ static void mesh_try_send(uint32_t now)
     return;
   }
   if (sx1276_send(&radio, frame, len) != SX1276_OK) {
+    mesh_app_tx_failed(&app);      /* keep the "sent" counts honest */
     radio_check("TX: send failed");
     return;
   }
@@ -407,6 +412,11 @@ static void mesh_report(void)
            (unsigned long)c->dropped_auth, (unsigned long)c->dropped_replay,
            (unsigned long)c->dropped_plain);
   log_line(line);
+  snprintf(line, sizeof(line),
+           "ERRORS: tx failed %lu, own skipped %lu, address conflicts %lu, neighbor table full %lu\r\n",
+           (unsigned long)c->tx_failed, (unsigned long)c->seal_failed,
+           (unsigned long)c->addr_conflicts, (unsigned long)c->neighbors_full);
+  log_line(line);
 #if LOW_POWER_IDLE
   uint32_t busy = low_power_busy_permille();
   snprintf(line, sizeof(line), "CPU busy %lu.%lu %% (asleep the rest)\r\n",
@@ -441,12 +451,12 @@ static int mesh_use_counter_range(int rc, uint32_t boot)
 {
   static char line[96];
   if (rc != BOOT_COUNTER_OK) {
-    snprintf(line, sizeof(line), "Boot counter error %d: encryption disabled\r\n", rc);
+    snprintf(line, sizeof(line), "Boot counter error %d: no encryption, own messages stopped\r\n", rc);
     log_line(line);
     return 0;
   }
   if (boot > 0xFFFFu) {
-    log_line("Counter space used up: change the network key\r\n");
+    log_line("Counter space used up: change the network key; own messages stopped\r\n");
     return 0;
   }
   uint32_t first = boot << 16;
@@ -495,8 +505,15 @@ static void mesh_loop(void)
     radio_check("TX timeout");
   }
 #if MESH_ENCRYPT
-  if (app.secure_on && mesh_app_counters_left(&app) == 0u) {
-    mesh_new_counter_range();      /* about once a week at one message per 10 s */
+  /* A new range every 65536 own messages (~3 weeks at one per 30 s). If
+   * that fails, do not try again on every pass: each try writes to flash
+   * and would wear it out within minutes. The node then stays silent
+   * (fail closed) until the next reset. */
+  static uint8_t counter_refill_failed;
+  if (app.secure_on && !counter_refill_failed && mesh_app_counters_left(&app) == 0u) {
+    if (!mesh_new_counter_range()) {
+      counter_refill_failed = 1;
+    }
   }
   static uint32_t last_replay_save_ms;
   static uint8_t  replay_store_ok = 1;
@@ -591,6 +608,11 @@ int main(void)
     sx1276_start_rx(&radio);
     mesh_app_config_t mesh_cfg = mesh_app_default_config();
     mesh_cfg.period_ms = OWN_PERIOD_MS;
+    /* The duty-cycle limiter must count airtime with the settings the
+     * radio really uses: with SF10 a frame is ~8x longer than with SF7.
+     * BW 125 kHz and CR 4/5 are fixed in the driver (and in the defaults). */
+    mesh_cfg.radio.sf = radio_cfg.spreading_factor;
+    mesh_cfg.radio.preamble = radio_cfg.preamble_len;
     uint16_t addr = mesh_app_addr_from_uid(HAL_GetUIDw0(), HAL_GetUIDw1(), HAL_GetUIDw2());
     /* The boot counter makes the seed differ after every reset. Radio noise
      * alone read the same each time on the boards: the first msg_id (and
@@ -603,6 +625,11 @@ int main(void)
              (unsigned)addr, (unsigned)app.node.next_msg_id);
     log_line(msg);
 #if MESH_ENCRYPT
+    /* Fail closed: if encryption cannot be switched on below, the node
+     * sends no plaintext instead of falling back to it. */
+    mesh_app_require_security(&app);
+    mesh_app_set_node_id(&app, secure_node_id_from_uid(HAL_GetUIDw0(), HAL_GetUIDw1(),
+                                                       HAL_GetUIDw2()));
     if (mesh_use_counter_range(boot_rc, boot)) {
       /* Replay table from flash: frames recorded before this reset are
        * still rejected (see replay_store.h). */

@@ -39,7 +39,8 @@ static int find_index(const neighbor_table_t *t, uint16_t addr)
     return -1;
 }
 
-/* A free slot, or the neighbor heard longest ago if the table is full. */
+/* A free slot, or the neighbor heard longest ago if the table is full and
+ * that neighbor has been silent for more than half the timeout; else NULL. */
 static neighbor_t *slot_for_new(neighbor_table_t *t, uint32_t now_ms)
 {
     neighbor_t *oldest = &t->entry[0];
@@ -52,7 +53,7 @@ static neighbor_t *slot_for_new(neighbor_table_t *t, uint32_t now_ms)
             oldest = n;
         }
     }
-    return oldest;
+    return (age_ms(now_ms, oldest->last_seen_ms) > t->timeout_ms / 2u) ? oldest : NULL;
 }
 
 neighbor_result_t neighbor_on_hello(neighbor_table_t *t, uint16_t addr, uint16_t seq,
@@ -68,6 +69,9 @@ neighbor_result_t neighbor_on_hello(neighbor_table_t *t, uint16_t addr, uint16_t
 
     if (n == NULL) {
         n = slot_for_new(t, now_ms);
+        if (n == NULL) {
+            return NEIGHBOR_TABLE_FULL;
+        }
         memset(n, 0, sizeof(*n));
         n->used = 1;
         n->addr = addr;

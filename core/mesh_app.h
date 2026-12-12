@@ -75,7 +75,10 @@ typedef struct {
     uint32_t dropped_auth;     /* tag mismatch: forged, tampered or other key */
     uint32_t dropped_replay;   /* valid frame received again later */
     uint32_t dropped_plain;    /* unencrypted DATA while security is on */
-    uint32_t seal_failed;      /* own message not sent: counters used up */
+    uint32_t seal_failed;      /* own message skipped: no counters, or security required but off */
+    uint32_t tx_failed;        /* the radio did not take a frame (counted as sent above) */
+    uint32_t addr_conflicts;   /* a HELLO came from another node with our address */
+    uint32_t neighbors_full;   /* HELLO of a new node ignored: neighbor table full */
     uint32_t hello_sent;       /* HELLO frames transmitted */
     uint32_t hello_rx;         /* HELLO frames received from neighbors */
     uint32_t neighbors_lost;   /* neighbors removed after the timeout */
@@ -94,6 +97,7 @@ typedef struct {
     uint32_t          rng;     /* xorshift32 state, never 0 */
     uint8_t           duty_waiting;
     uint8_t           secure_on;
+    uint8_t           secure_required;   /* never send or accept plaintext DATA */
     secure_ctx_t      sec;
     replay_t          replay;
     uint8_t           rx_text[SECURE_MAX_TEXT];   /* last decrypted message */
@@ -149,6 +153,18 @@ void mesh_app_init(mesh_app_t *app, uint16_t addr, uint32_t seed,
  * are dropped and not forwarded. */
 void mesh_app_enable_security(mesh_app_t *app, const uint8_t key[SECURE_KEY_SIZE],
                               uint32_t first_counter, uint32_t last_counter);
+
+/* Fail closed: this node must not run without encryption. Plain DATA is
+ * then never sent or accepted, even if mesh_app_enable_security() was not
+ * called (e.g. the boot counter in flash could not be read). */
+void mesh_app_require_security(mesh_app_t *app);
+
+/* Sets the node id that goes into every nonce (secure_node_id_from_uid). */
+void mesh_app_set_node_id(mesh_app_t *app, uint32_t node_id);
+
+/* The platform could not hand a polled frame to the radio. Counts it; the
+ * duty-cycle budget is not given back (the radio may have sent part of it). */
+void mesh_app_tx_failed(mesh_app_t *app);
 
 /* Counters left for own messages (0 = give a new range, see secure.h). */
 uint32_t mesh_app_counters_left(const mesh_app_t *app);

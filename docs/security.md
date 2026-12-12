@@ -13,6 +13,10 @@ Status: AES-256-CCM encryption with replay protection is implemented in `core/` 
 | ... and sends it after the RECEIVER was reset (empty table in RAM) | Replay checkpoints in flash, loaded at start (`platform/stm32/port/replay_store.c`); see below |
 | Someone sends unencrypted DATA frames to get around encryption | Dropped when encryption is on |
 | Nonce reuse after a reset | Counter range from a boot counter in flash (`platform/stm32/port/boot_counter.c`) |
+| Nonce reuse by two nodes with the same 16-bit address | 32-bit node id from the chip UID in every nonce (protocol v4); a HELLO from our own address is logged as `ADDRESS CONFLICT` |
+| Encryption cannot be switched on (boot counter error, counters used up) | Fail closed: the node sends no own messages and accepts no plain DATA (`mesh_app_require_security`); it does not fall back to plaintext |
+| Replayed frames flood the duplicate cache | The replay check runs before the cache, so replays never enter it |
+| HELLOs from made-up addresses push real neighbors out of the table | A neighbor heard within half the timeout is never replaced |
 | Nonce reuse after a power cut while the boot counter is written | Two flash pages: the new value is written before the old page is erased (`core/flash_log.c`); tested with a power cut at every flash operation |
 
 ## What is not protected (known limitations)
@@ -20,7 +24,7 @@ Status: AES-256-CCM encryption with replay protection is implemented in `core/` 
 - **Traffic analysis and direction finding**: the header (sender, destination, msg_id, size) is in clear, and every transmission can be detected and located. Mitigations are operational: short and rare transmissions, low power.
 - **Jamming**: encryption does not help. See the link statistics (PDR, CRC errors, noise floor) for detecting it.
 - **TTL is not authenticated**: relays must change it. An attacker can lower it (messages stop early) or raise it (extra hops); both are bounded by duplicate detection.
-- **HELLO frames are not authenticated**: they are sent in clear, so nodes find each other even before keys match, and they cost no encryption counters. An attacker can fake a neighbor or inflate its link quality in the neighbor table. Today the table is only reported, not used for forwarding, so this does not redirect traffic; before routing decisions use it, HELLOs must be sealed like SECURE_DATA.
+- **HELLO frames are not authenticated**: they are sent in clear, so nodes find each other even before keys match, and they cost no encryption counters. An attacker can fake a neighbor or inflate its link quality in the neighbor table, and can fill free slots so that a new real neighbor is not stored (`neighbor table full` in the report); real neighbors that keep sending HELLOs are not pushed out. Today the table is only reported, not used for forwarding, so this does not redirect traffic; before routing decisions use it, HELLOs must be sealed like SECURE_DATA.
 - **One shared network key**: a captured node exposes the key for the whole network, and nodes cannot be revoked one by one. A product would use per-node keys and key rotation.
 - **Full chip erase resets the boot counter** (it lives in the last flash page): the node then reuses counter ranges, and so nonces, of earlier boots with the same key. Neighbors that still remember its higher counters reject its first frames as replays until they are restarted. Seen on the boards on 2 Dec 2026 (`boot 1` after an erase). After a full erase, change the key or restart all nodes.
 - **Frames lost after a receiver reboot**: checkpoints are written every 16 counters per sender, not on every frame (flash wear). After a reset the node treats everything up to checkpoint + 15 as seen, so no recorded frame gets in, but up to 15 new frames of each sender are dropped too. A smaller step means fewer lost frames and more flash writes.

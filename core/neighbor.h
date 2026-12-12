@@ -13,7 +13,10 @@
  * which gives the link quality in each direction without extra traffic.
  *
  * A neighbor that stays silent for timeout_ms is removed. The table has a
- * fixed size; when it is full, the neighbor heard longest ago is replaced.
+ * fixed size; when it is full, the neighbor heard longest ago is replaced,
+ * but only if it has been silent for more than half the timeout. HELLOs
+ * are not authenticated: without this rule, HELLOs from made-up addresses
+ * could push every real neighbor out of the table.
  * No dynamic memory, pure C, so it runs on STM32 and in PC tests. */
 
 #include <stdint.h>
@@ -43,7 +46,8 @@ typedef enum {
     NEIGHBOR_NEW = 0,        /* first HELLO from this node (or after expiry) */
     NEIGHBOR_UPDATED,        /* known neighbor, entry refreshed */
     NEIGHBOR_REPEATED,       /* same sequence number again: signal refreshed, not counted */
-    NEIGHBOR_ERR_ARGS        /* NULL table, address 0 or broadcast */
+    NEIGHBOR_ERR_ARGS,       /* NULL table, address 0 or broadcast */
+    NEIGHBOR_TABLE_FULL      /* new node not stored: every entry was heard recently */
 } neighbor_result_t;
 
 void neighbor_init(neighbor_table_t *t, uint32_t timeout_ms);

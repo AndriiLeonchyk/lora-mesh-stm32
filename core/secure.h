@@ -3,15 +3,18 @@
 #ifndef MESH_SECURE_H
 #define MESH_SECURE_H
 
-/* Encrypted mesh payload (frame type MESH_TYPE_SECURE_DATA, protocol v3).
+/* Encrypted mesh payload (frame type MESH_TYPE_SECURE_DATA, protocol v4).
  *
  * Payload layout:
- *     | counter (4 B, little-endian, clear) | ciphertext | tag (8 B) |
+ *     | counter (4 B, LE, clear) | node id (4 B, LE, clear) | ciphertext | tag (8 B) |
  *
- * - AES-256-CCM with the pre-shared 32-byte network key (protocol v3;
+ * - AES-256-CCM with the pre-shared 32-byte network key (since v3;
  *   v2 used AES-128).
- * - Nonce (13 B) = src (2 B) | counter (4 B) | 7 zero bytes. The counter
- *   never repeats for one sender, so the nonce never repeats.
+ * - Nonce (13 B) = src (2 B) | counter (4 B) | node id (4 B) | 3 zero bytes.
+ *   The counter never repeats for one sender. The node id (a hash of the
+ *   96-bit chip UID, added in v4) keeps the nonces of two nodes apart even
+ *   if their 16-bit addresses collide: every node's boot counter starts at
+ *   1, so src + counter alone could repeat on two boards.
  * - Authenticated but not encrypted (AAD): version, type, src, dst,
  *   msg_id and len. TTL is left out because every hop decrements it.
  * - Relays forward the frame unchanged except for the TTL (and the frame
@@ -24,7 +27,9 @@
 
 #define SECURE_COUNTER_SIZE  4u
 #define SECURE_TAG_SIZE      8u
-#define SECURE_OVERHEAD      (SECURE_COUNTER_SIZE + SECURE_TAG_SIZE)
+#define SECURE_NODE_ID_SIZE  4u
+#define SECURE_HEADER_SIZE   (SECURE_COUNTER_SIZE + SECURE_NODE_ID_SIZE)
+#define SECURE_OVERHEAD      (SECURE_HEADER_SIZE + SECURE_TAG_SIZE)
 #define SECURE_MAX_TEXT      (MESH_MAX_PAYLOAD - SECURE_OVERHEAD)
 #define SECURE_KEY_SIZE      AES256_KEY_SIZE
 
@@ -40,6 +45,7 @@ typedef struct {
     aes_ctx_t    aes;
     uint32_t     next_counter;   /* counter for the next frame we seal */
     uint32_t     last_counter;   /* last counter allowed in this range */
+    uint32_t     node_id;        /* our node id, goes into every nonce we seal */
 } secure_ctx_t;
 
 /* Sets the key and the counter range [first, last] this node may use.
@@ -47,6 +53,14 @@ typedef struct {
  * different after every reboot. */
 void secure_init(secure_ctx_t *s, const uint8_t key[SECURE_KEY_SIZE],
                  uint32_t first_counter, uint32_t last_counter);
+
+/* Sets our node id (see secure_node_id_from_uid). 0 until set. */
+void secure_set_node_id(secure_ctx_t *s, uint32_t node_id);
+
+/* A 32-bit node id from the 96-bit chip unique ID. It is mixed with other
+ * constants than the 16-bit address, so a collision of the addresses does
+ * not mean a collision of the ids. */
+uint32_t secure_node_id_from_uid(uint32_t w0, uint32_t w1, uint32_t w2);
 
 /* Gives a new counter range (when the old one is used up). */
 void secure_set_range(secure_ctx_t *s, uint32_t first_counter, uint32_t last_counter);

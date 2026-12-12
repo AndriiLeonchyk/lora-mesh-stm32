@@ -75,6 +75,11 @@ int sx1276_write_reg(sx1276_t *dev, uint8_t addr, uint8_t value)
 
 /* ---- Chip control ---- */
 
+/* The one blocking wait in the driver (~11 ms). It is a deliberate
+ * exception to the "no busy-waiting in radio logic" rule: a reset only
+ * happens in sx1276_init(), at boot or when the module lost its settings
+ * (radio_check() in main.c), never during normal send / receive. A state
+ * machine would add code for a path that runs a few times a day at most. */
 void sx1276_reset(sx1276_t *dev)
 {
     if (dev == NULL || dev->hal == NULL) {
