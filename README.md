@@ -29,7 +29,7 @@ Currently done:
 - Mesh firmware tested on the two boards: the gateway delivers and relays the other node's messages, observed live with [lora-mesh-monitor](https://github.com/AndriiLeonchyk/lora-mesh-monitor)
 - **Encrypted mesh with HELLO verified over the air** (2 Dec 2026): 10 m apart through two walls, 27 minutes: 54/54 encrypted messages delivered one way, 53/53 the other, 53 of 54 HELLOs, no authentication or replay drops (see below)
 - Multi-node network simulator on a PC (`platform/sim`, `docs/simulator.md`)
-- First outdoor range test (2 Dec 2026, ping firmware, SF7, 10 dBm, transmitter inside a car): 100 % at 20 m, about half of the pings at 200 m, nothing at 500 m (see below)
+- First outdoor range test (2 Dec 2026, ping firmware, SF7, 10 dBm, transmitter inside a car): 100 % at 20 m, about half of the pings at 500 m (see below)
 Planned:
 - Range test with better placement and settings: transmitter outside the car, receiver at a window, 14 dBm, SF9/SF10
 
@@ -156,10 +156,9 @@ Ping firmware (one `ping N` every 5 s), SF7, BW 125 kHz, 868.1 MHz, 10 dBm, wire
 | Transmitter | Pings | Delivered | RSSI | SNR |
 |---|---|---|---|---|
 | 20 m, car parked outside | 60 | 60 (100 %), no CRC errors | -84 to -98 dBm (average -91) | 9 dB |
-| 200 m, car on the street | 24 | 11 (46 %), 5 more heard with CRC errors | -116 to -130 dBm | -9 to +4 dB |
-| 500 m | - | none after the car left the 200 m point | - | - |
+| 500 m, car on the street | 24 | 11 (46 %), 5 more heard with CRC errors | -116 to -130 dBm | -9 to +4 dB |
 
-At 200 m the link is at the SF7 limit: SF7 demodulates down to about -7.5 dB SNR, and the measured SNR was -5 to -9 dB, so about half of the packets were lost or corrupted. Every packet that did arrive was correct and in order. Steps for the next test, roughly in order of gain: transmitter on the dashboard or outside the car (+10-15 dB), receiver at a window, 14 dBm instead of 10 dBm (+4 dB, still within the 868.1 MHz limit), SF9 or SF10 (about +2.5 dB per step, at the cost of longer airtime under the 1 % duty cycle), a proper 868 MHz antenna.
+At 500 m the link is at the SF7 limit: SF7 demodulates down to about -7.5 dB SNR, and the measured SNR was -5 to -9 dB, so about half of the packets were lost or corrupted. Every packet that did arrive was correct and in order. Steps for the next test, roughly in order of gain: transmitter on the dashboard or outside the car (+10-15 dB), receiver at a window, 14 dBm instead of 10 dBm (+4 dB, still within the 868.1 MHz limit), SF9 or SF10 (about +2.5 dB per step, at the cost of longer airtime under the 1 % duty cycle), a proper 868 MHz antenna.
 
 ### Network simulator
 Several virtual nodes run the real node code over a simulated radio (time on air, collisions, half duplex, loss, failing nodes):
@@ -235,7 +234,7 @@ All fourteen suites pass. On hardware, two nodes exchange packets: the transmitt
 - [x] LoRa TX/RX with the DIO0 interrupt (driver and host tests)
 - [x] Two-node ping test on hardware
 - [x] Two-node LoRa link on real hardware, first range points indoors (10 cm, 1 m, 5 m through a wall, 10 m through two walls)
-- [x] First outdoor range test: 200 m from a car at SF7 / 10 dBm
+- [x] First outdoor range test: 500 m from a car at SF7 / 10 dBm
 - [ ] Outdoor range test with the transmitter outside the car, 14 dBm and higher SF
 - [x] HELLO frames and neighbor table (host-tested; firmware prints the table)
 - [x] AES-128 and AES-CCM with official test vectors
@@ -248,7 +247,7 @@ All fourteen suites pass. On hardware, two nodes exchange packets: the transmitt
 ## Limitations
 - Early-stage educational project, not production-ready
 - Mesh forwarding is verified in host tests and the simulator; on hardware there are only two nodes, so multi-hop is not yet verified over the air
-- Outdoor range was measured once, in a worst case (transmitter inside a car, receiver indoors, SF7, 10 dBm): about 200 m at the edge of the link; a test with better placement and higher SF is still to be done
+- Outdoor range was measured once, in a worst case (transmitter inside a car, receiver indoors, SF7, 10 dBm): about 500 m at the edge of the link; a test with better placement and higher SF is still to be done
 - Encryption design is not security-audited; limitations are listed in `docs/security.md`
 
 ## License

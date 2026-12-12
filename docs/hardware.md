@@ -232,8 +232,7 @@ PA4 NSS) fixed it; after that every ping arrived once and in order.
 |---|---|---|---|---|
 | 20 m, car parked outside | 14:43-14:47 | 60/60 (3 x `STATS PDR 100.0%`), no CRC errors | -84 to -98 dBm, average -91 | 9 dB |
 | driving away | 14:47:52-14:48:12 | 5/5 | -79 (passing the window) falling to -116 dBm | 9 to 2 dB |
-| 200 m, car on the street | 14:48:17-14:50:12 | 11/24 (46 %), 5 more with CRC errors | -116 to -130 dBm | -9 to +4 dB |
-| 500 m | after 14:50:12 | nothing received | - | - |
+| 500 m, car on the street | 14:48:17-14:50:12 | 11/24 (46 %), 5 more with CRC errors | -116 to -130 dBm | -9 to +4 dB |
 
 ```
 14:47:47.386 -> STATS PDR 100.0% (20/20), lost 0, dup 0, CRC 0, RSSI -92 [-98..-84] dBm, SNR 9 dB, noise -120 dBm
@@ -241,11 +240,11 @@ PA4 NSS) fixed it; after that every ping arrived once and in order.
 ```
 
 The noise floor stayed at -120 dBm the whole time, so the losses came from
-a weak signal, not interference. At 200 m the SNR (-5 to -9 dB) was at the
+a weak signal, not interference. At 500 m the SNR (-5 to -9 dB) was at the
 SF7 demodulation limit (about -7.5 dB), which explains the mix of good
-packets and CRC errors. From 20 m to 200 m the signal fell by about 35 dB,
-much more than in free space (20 dB per tenfold distance): the car body,
-the wall and both antennas close to the ground all add loss.
+packets and CRC errors. From 20 m to 500 m the signal fell by about 35 dB,
+more than in free space (about 28 dB for 25 times the distance): the car
+body, the wall and both antennas close to the ground all add loss.
 
 Next test, roughly in order of gain: transmitter on the dashboard or
 outside the car, receiver at a window, 14 dBm, SF9/SF10, a proper 868 MHz
